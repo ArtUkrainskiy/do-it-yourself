@@ -1,0 +1,4 @@
+solutions/
+.env
+*.local
+.idea/

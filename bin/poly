@@ -1,0 +1,398 @@
+#!/usr/bin/env bash
+# poly — the sqlpolygon runner. `poly help` for the reference.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# Local settings: .env in the repo root (template: .env.example). Only POLY_* lines are
+# read, and variables already set in the environment take precedence.
+if [ -f "$ROOT/.env" ]; then
+  while IFS='=' read -r key value; do
+    [[ "$key" =~ ^POLY_[A-Z_]+$ ]] || continue
+    [ -n "${!key:-}" ] && continue
+    value="${value%$'\r'}"; value="${value%\"}"; value="${value#\"}"
+    export "$key=$value"
+  done < "$ROOT/.env"
+fi
+
+COMPOSE=(docker compose -f "$ROOT/infra/compose.yml")
+PROJECT="sqlpolygon"
+ENGINES=(postgres mysql mongo)
+HURL_IMAGE="ghcr.io/orange-opensource/hurl:7.1.0"
+PY_IMAGE="python:3.12-slim"
+APP_URL="${POLY_APP_URL:-http://localhost:8080}"
+DEFAULT_DB="${POLY_DB:-postgres}"
+
+# ───────────────────────── output ─────────────────────────
+die()  { printf '\033[31mpoly:\033[0m %s\n' "$*" >&2; exit 1; }
+note() { printf '\033[36m→\033[0m %s\n' "$*"; }
+ok()   { printf '\033[32m✓\033[0m %s\n' "$*"; }
+warn() { printf '\033[33m!\033[0m %s\n' "$*" >&2; }
+
+usage() {
+  cat <<'EOF'
+poly — the sqlpolygon runner
+
+Getting started:
+  poly start <lab> [postgres|mysql|mongo]
+                                      one command: start the DB and show what to do in the lab
+  poly setup                          check the environment and pull every image in advance
+  poly doctor                         check Docker, ports and the service
+
+Database (one engine at a time):
+  poly db up [postgres|mysql|mongo]   start the engine (stops the others; default $POLY_DB)
+  poly db down [--wipe]               stop it (--wipe also deletes the data)
+  poly db status                      what is running and how to connect
+  poly db url                         connection string for your app
+  poly db shell                       psql / mysql / mongosh in the running engine
+  poly db reset                       drop and recreate the `polygon` database
+  poly db logs [-f]                   server log (slow queries, plans, deadlocks)
+
+Labs:
+  poly labs                           list labs
+  poly seed <lab>                     load the reference data through YOUR API
+  poly test <lab> [--stage N] [--no-seed] [-v]
+                                      run the contract tests (Hurl) against your app
+  poly solve <lab>                    show the walkthrough (read it LAST)
+  poly lint                           check that every lab has the required files
+
+<lab> can be given in full or in part: social/01-profiles, social/01, 01-profiles.
+App URL: $POLY_APP_URL (default http://localhost:8080).
+EOF
+}
+
+# ───────────────────────── docker / engines ─────────────────────────
+require_docker() { docker info >/dev/null 2>&1 || die "Docker is not running"; }
+
+running_engine() {
+  docker ps --filter "label=com.docker.compose.project=$PROJECT" \
+            --format '{{.Label "com.docker.compose.service"}}' | head -1
+}
+
+need_engine() {
+  local e; e=$(running_engine)
+  [ -n "$e" ] || die "no engine is running. Start one: poly db up postgres|mysql|mongo"
+  echo "$e"
+}
+
+container_of() {
+  docker ps --filter "label=com.docker.compose.project=$PROJECT" \
+            --filter "label=com.docker.compose.service=$1" --format '{{.Names}}' | head -1
+}
+
+wait_healthy() {
+  local svc="$1" c status i
+  c=$(container_of "$svc")
+  [ -n "$c" ] || die "container for $svc did not start"
+  note "waiting until $svc is ready..."
+  for i in $(seq 1 90); do
+    status=$(docker inspect -f '{{.State.Health.Status}}' "$c" 2>/dev/null)
+    # compare exactly: "unhealthy" contains the substring "healthy"
+    [ "$status" = "healthy" ] && return 0
+    sleep 2
+  done
+  die "$svc did not become healthy in 180 s. Check: poly db logs"
+}
+
+conn_url() {
+  case "$1" in
+    postgres) echo "postgresql://polygon:polygon@127.0.0.1:${POLY_PG_PORT:-15432}/polygon" ;;
+    mysql)    echo "mysql://polygon:polygon@127.0.0.1:${POLY_MYSQL_PORT:-13306}/polygon" ;;
+    mongo)    echo "mongodb://127.0.0.1:${POLY_MONGO_PORT:-17017}/polygon?directConnection=true" ;;
+  esac
+}
+
+cmd_db() {
+  local sub="${1:-}"; shift || true
+  require_docker
+  case "$sub" in
+    up)
+      local engine="${1:-$DEFAULT_DB}"
+      [[ " ${ENGINES[*]} " == *" $engine "* ]] || die "usage: poly db up <postgres|mysql|mongo>"
+      local cur; cur=$(running_engine)
+      if [ -n "$cur" ] && [ "$cur" != "$engine" ]; then
+        note "stopping $cur (one engine at a time)"
+        "${COMPOSE[@]}" --profile "$cur" stop >/dev/null 2>&1
+      fi
+      note "starting $engine"
+      "${COMPOSE[@]}" --profile "$engine" up -d "$engine" || die "compose up failed"
+      wait_healthy "$engine"
+      ok "$engine is ready"
+      printf '   DB URL:   \033[1m%s\033[0m\n' "$(conn_url "$engine")"
+      printf '   Shell:    \033[1m./poly db shell\033[0m\n'
+      ;;
+    down)
+      local wipe=0
+      [ "${1:-}" = "--wipe" ] && wipe=1
+      local profiles=() e
+      for e in "${ENGINES[@]}"; do profiles+=(--profile "$e"); done
+      if [ $wipe -eq 1 ]; then
+        "${COMPOSE[@]}" "${profiles[@]}" down -v --remove-orphans
+        ok "stopped, data deleted"
+      else
+        "${COMPOSE[@]}" "${profiles[@]}" down --remove-orphans
+        ok "stopped (data kept; --wipe deletes it)"
+      fi
+      ;;
+    status)
+      local e; e=$(running_engine)
+      if [ -z "$e" ]; then echo "no engine is running"; return 0; fi
+      echo "engine: $e ($(docker inspect -f '{{.State.Health.Status}}' "$(container_of "$e")"))"
+      echo "url:    $(conn_url "$e")"
+      echo "app:    $APP_URL"
+      ;;
+    url)   conn_url "$(need_engine)" ;;
+    shell)
+      local e c; e=$(need_engine); c=$(container_of "$e")
+      case "$e" in
+        postgres) docker exec -it "$c" psql -U polygon -d polygon ;;
+        mysql)    docker exec -it "$c" mysql -upolygon -ppolygon polygon ;;
+        mongo)    docker exec -it "$c" mongosh --quiet polygon ;;
+      esac
+      ;;
+    reset)
+      local e c; e=$(need_engine); c=$(container_of "$e")
+      note "dropping and recreating database polygon in $e"
+      case "$e" in
+        postgres)
+          docker exec "$c" psql -q -U polygon -d postgres -v ON_ERROR_STOP=1 \
+            -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='polygon' AND pid<>pg_backend_pid()" \
+            -c "DROP DATABASE IF EXISTS polygon" -c "CREATE DATABASE polygon" >/dev/null \
+          && docker exec "$c" psql -q -U polygon -d polygon -f /docker-entrypoint-initdb.d/00-init.sql >/dev/null ;;
+        mysql)
+          docker exec "$c" mysql -uroot -proot -e \
+            "DROP DATABASE IF EXISTS polygon; CREATE DATABASE polygon; TRUNCATE performance_schema.events_statements_summary_by_digest;" 2>/dev/null ;;
+        mongo)
+          docker exec "$c" mongosh --quiet polygon --eval "db.dropDatabase()" >/dev/null ;;
+      esac || die "reset failed"
+      ok "database polygon is empty"
+      ;;
+    logs)
+      local e; e=$(need_engine)
+      if [ "$e" = mysql ]; then
+        local c; c=$(container_of mysql)
+        if [ "${1:-}" = "-f" ]; then docker exec "$c" tail -n 50 -f /var/lib/mysql/slow.log
+        else docker exec "$c" tail -n 200 /var/lib/mysql/slow.log; fi
+      else
+        "${COMPOSE[@]}" --profile "$e" logs --tail 200 ${1:+"$1"} "$e"
+      fi
+      ;;
+    *) die "unknown subcommand: db ${sub}. See: poly help" ;;
+  esac
+}
+
+# ───────────────────────── labs ─────────────────────────
+resolve_lab() {
+  local id="${1:-}" matches=()
+  [ -n "$id" ] || die "lab not specified. See: poly labs"
+  id="${id%/}"
+  if [ -d "$ROOT/tracks/$id" ] && [ -f "$ROOT/tracks/$id/README.md" ]; then
+    echo "$ROOT/tracks/$id"; return
+  fi
+  local d
+  for d in "$ROOT"/tracks/*/*/; do
+    d="${d%/}"
+    [[ "${d#"$ROOT/tracks/"}" == *"$id"* ]] && matches+=("$d")
+  done
+  [ ${#matches[@]} -eq 1 ] && { echo "${matches[0]}"; return; }
+  [ ${#matches[@]} -eq 0 ] && die "lab '$id' not found. See: poly labs"
+  die "'$id' is ambiguous: $(printf '%s ' "${matches[@]#"$ROOT/tracks/"}")"
+}
+
+# How a container reaches the app on the host
+docker_net_args() {
+  if [ "$(uname -s)" = "Linux" ]; then
+    echo "--network host"
+  else
+    echo "--add-host host.docker.internal:host-gateway"
+  fi
+}
+container_app_url() {
+  if [ "$(uname -s)" = "Linux" ]; then echo "$APP_URL"
+  else echo "$APP_URL" | sed -E 's#//(localhost|127\.0\.0\.1)#//host.docker.internal#'; fi
+}
+
+check_app() {
+  # shellcheck disable=SC2046
+  docker run --rm $(docker_net_args) "$PY_IMAGE" python -I -c "
+import sys, urllib.request
+try:
+    urllib.request.urlopen('$(container_app_url)/health', timeout=3)
+except Exception as e:
+    sys.exit(str(e))
+" >/dev/null 2>&1 \
+    || die "the app does not answer at $APP_URL/health. Start it, or set POLY_APP_URL."
+}
+
+cmd_labs() {
+  local track lab title
+  for track in "$ROOT"/tracks/*/; do
+    printf '\033[1m%s\033[0m\n' "$(basename "$track")"
+    for lab in "$track"*/; do
+      [ -f "$lab/README.md" ] || continue
+      title=$(grep -m1 '^# ' "$lab/README.md" | sed 's/^# //')
+      printf '  %-22s %s\n' "$(basename "$lab")" "$title"
+    done
+  done
+}
+
+cmd_seed() {
+  local lab; lab=$(resolve_lab "${1:-}")
+  require_docker; check_app
+  local rel="${lab#"$ROOT/"}"
+  # shellcheck disable=SC2046
+  docker run --rm $(docker_net_args) \
+    -v "$ROOT/tracks:/work/tracks:ro" -v "$ROOT/tools:/work/tools:ro" \
+    "$PY_IMAGE" python -I /work/tools/seed.py "/work/$rel" "$(container_app_url)"
+}
+
+cmd_test() {
+  local id="" stage=1 seed=1 verbose=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --stage)   stage="${2:-}"; shift 2 ;;
+      --no-seed) seed=0; shift ;;
+      -v)        verbose=(--very-verbose); shift ;;
+      -*)        die "unknown flag: $1" ;;
+      *)         id="$1"; shift ;;
+    esac
+  done
+  local lab; lab=$(resolve_lab "$id")
+  local dir="$lab/tests/stage$stage"
+  [ -d "$dir" ] || die "stage $stage has no tests ($dir)"
+  require_docker; check_app
+  [ $seed -eq 1 ] && { cmd_seed "$id" || die "seed failed — tests would be meaningless"; }
+
+  local files=() f
+  for f in "$dir"/*.hurl; do files+=("/work/${f#"$ROOT/"}"); done
+  [ ${#files[@]} -gt 0 ] || die "no .hurl files in $dir"
+  # short run id: test data from different runs does not collide
+  local run; run=$(printf '%x' "$(date +%s)" | tail -c 7)
+  note "stage $stage: ${#files[@]} files, app $APP_URL, run=$run"
+  # shellcheck disable=SC2046
+  docker run --rm $(docker_net_args) -v "$ROOT/tracks:/work/tracks:ro" "$HURL_IMAGE" \
+    --test --jobs 1 --color --error-format long --max-time "${POLY_REQUEST_TIMEOUT:-10}" "${verbose[@]}" \
+    --variable "host=$(container_app_url)" --variable "run=$run" \
+    "${files[@]}"
+}
+
+cmd_solve() {
+  local lab; lab=$(resolve_lab "${1:-}")
+  [ -f "$lab/walkthrough.md" ] || die "this lab has no walkthrough yet"
+  cat "$lab/walkthrough.md"
+}
+
+cmd_lint() {
+  local errors=0 lab f
+  for lab in "$ROOT"/tracks/*/*/; do
+    lab="${lab%/}"
+    for f in README.md walkthrough.md contract/openapi.yaml; do
+      [ -f "$lab/$f" ] || { warn "${lab#"$ROOT/"}: no $f"; errors=$((errors+1)); }
+    done
+    ls "$lab"/tests/stage1/*.hurl >/dev/null 2>&1 \
+      || { warn "${lab#"$ROOT/"}: no tests/stage1/*.hurl"; errors=$((errors+1)); }
+    if [ -f "$lab/fixtures/seed.json" ]; then
+      python3 -I - "$lab" <<'PY' || errors=$((errors+1))
+import json, sys, pathlib
+lab = pathlib.Path(sys.argv[1])
+for step in json.loads((lab / "fixtures/seed.json").read_text()):
+    p = lab / "fixtures" / step["file"]
+    if not p.exists():
+        sys.exit(f"! {lab.name}: seed.json references a missing {step['file']}")
+    json.loads(p.read_text())
+PY
+    fi
+  done
+  [ $errors -eq 0 ] && ok "lint: all clean" || die "lint: $errors problem(s)"
+}
+
+# ───────────────────────── getting started ─────────────────────────
+port_busy() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+
+cmd_doctor() {
+  local bad=0
+  if docker info >/dev/null 2>&1; then ok "Docker $(docker version -f '{{.Server.Version}}' 2>/dev/null)"
+  else warn "Docker is not running or not available to this user"; bad=1; fi
+  if docker compose version >/dev/null 2>&1; then ok "$(docker compose version | head -1)"
+  else warn "Docker Compose v2 is required (the 'docker compose' command)"; bad=1; fi
+  [ "${BASH_VERSINFO[0]}" -ge 4 ] && ok "bash $BASH_VERSION" \
+    || warn "bash $BASH_VERSION — version 4+ is recommended (macOS: brew install bash)"
+
+  local running; running=$(running_engine 2>/dev/null)
+  local e port var
+  for e in "${ENGINES[@]}"; do
+    case "$e" in
+      postgres) var=POLY_PG_PORT;    port=${POLY_PG_PORT:-15432} ;;
+      mysql)    var=POLY_MYSQL_PORT; port=${POLY_MYSQL_PORT:-13306} ;;
+      mongo)    var=POLY_MONGO_PORT; port=${POLY_MONGO_PORT:-17017} ;;
+    esac
+    if [ "$running" = "$e" ]; then ok "$e is running on :$port"
+    elif port_busy "$port"; then warn "port $port ($e) is taken by another process — change $var in .env"; bad=1
+    else ok "port $port ($e) is free"; fi
+  done
+  if [ -n "$(docker images -q "$HURL_IMAGE" 2>/dev/null)" ]; then ok "images are pulled"
+  else note "images are not pulled yet — './poly setup' pulls them in advance"; fi
+  local app_port; app_port=$(echo "$APP_URL" | sed -E 's#.*:([0-9]+).*#\1#')
+  if port_busy "$app_port"; then ok "something is listening on $APP_URL (your service?)"
+  else note "nothing on $APP_URL yet — that's fine until you start your service"; fi
+  return $bad
+}
+
+cmd_setup() {
+  cmd_doctor || die "fix the problems above and run again"
+  note "pulling images (once, ~1.5 GB)"
+  local img
+  for img in $(grep -E '^\s+image:' "$ROOT/infra/compose.yml" | awk '{print $2}') "$HURL_IMAGE" "$PY_IMAGE"; do
+    docker pull -q "$img" >/dev/null && ok "$img" || die "failed to pull $img"
+  done
+  [ -f "$ROOT/.env" ] || { cp "$ROOT/.env.example" "$ROOT/.env"; ok "created .env from .env.example"; }
+  ok "ready. Next: ./poly start social/01 postgres"
+}
+
+cmd_start() {
+  local id="" engine=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      postgres|mysql|mongo) engine="$1" ;;
+      *) id="$1" ;;
+    esac
+    shift
+  done
+  engine="${engine:-$DEFAULT_DB}"
+  local lab; lab=$(resolve_lab "$id")
+  local rel="${lab#"$ROOT/"}" title
+  title=$(grep -m1 '^# ' "$lab/README.md" | sed 's/^# //')
+  cmd_db up "$engine" || exit 1
+  local lab_id="${rel#tracks/}"
+  cat <<EOF
+
+$(printf '\033[1m%s\033[0m' "$title")  ($lab_id, DB: $engine)
+
+  Task:          $rel/README.md
+  Contract:      $rel/contract/openapi.yaml
+  Reference data: $rel/fixtures/
+  DB for your service:  $(conn_url "$engine")
+  Your service should answer at: $APP_URL  (GET /health → 200)
+
+  Next:
+    ./poly test $lab_id        contract tests (reference data is loaded through your API)
+    ./poly db shell                  console of the DB
+    ./poly db reset                  start over with an empty DB
+    ./poly solve $lab_id       walkthrough — LAST
+EOF
+}
+
+# ───────────────────────── dispatch ─────────────────────────
+case "${1:-help}" in
+  start)  shift; cmd_start "$@" ;;
+  setup)  cmd_setup ;;
+  doctor) cmd_doctor ;;
+  db)    shift; cmd_db "$@" ;;
+  labs)  cmd_labs ;;
+  seed)  shift; cmd_seed "$@" ;;
+  test)  shift; cmd_test "$@" ;;
+  solve) shift; cmd_solve "$@" ;;
+  lint)  cmd_lint ;;
+  help|-h|--help) usage ;;
+  *) die "unknown command: $1. See: poly help" ;;
+esac

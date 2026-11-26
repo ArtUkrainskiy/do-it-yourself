@@ -1,0 +1,147 @@
+[
+ {
+  "code": "ar",
+  "name": "Arabic",
+  "native_name": "العربية"
+ },
+ {
+  "code": "hy",
+  "name": "Armenian",
+  "native_name": "Հայերեն"
+ },
+ {
+  "code": "zh",
+  "name": "Chinese",
+  "native_name": "中文"
+ },
+ {
+  "code": "cs",
+  "name": "Czech",
+  "native_name": "Čeština"
+ },
+ {
+  "code": "nl",
+  "name": "Dutch",
+  "native_name": "Nederlands"
+ },
+ {
+  "code": "en",
+  "name": "English",
+  "native_name": "English"
+ },
+ {
+  "code": "fi",
+  "name": "Finnish",
+  "native_name": "Suomi"
+ },
+ {
+  "code": "fr",
+  "name": "French",
+  "native_name": "Français"
+ },
+ {
+  "code": "ka",
+  "name": "Georgian",
+  "native_name": "ქართული"
+ },
+ {
+  "code": "de",
+  "name": "German",
+  "native_name": "Deutsch"
+ },
+ {
+  "code": "he",
+  "name": "Hebrew",
+  "native_name": "עברית"
+ },
+ {
+  "code": "hi",
+  "name": "Hindi",
+  "native_name": "हिन्दी"
+ },
+ {
+  "code": "id",
+  "name": "Indonesian",
+  "native_name": "Bahasa Indonesia"
+ },
+ {
+  "code": "it",
+  "name": "Italian",
+  "native_name": "Italiano"
+ },
+ {
+  "code": "ja",
+  "name": "Japanese",
+  "native_name": "日本語"
+ },
+ {
+  "code": "kk",
+  "name": "Kazakh",
+  "native_name": "Қазақ тілі"
+ },
+ {
+  "code": "ko",
+  "name": "Korean",
+  "native_name": "한국어"
+ },
+ {
+  "code": "pl",
+  "name": "Polish",
+  "native_name": "Polski"
+ },
+ {
+  "code": "pt",
+  "name": "Portuguese",
+  "native_name": "Português"
+ },
+ {
+  "code": "ru",
+  "name": "Russian",
+  "native_name": "Русский"
+ },
+ {
+  "code": "sr",
+  "name": "Serbian",
+  "native_name": "Српски"
+ },
+ {
+  "code": "es",
+  "name": "Spanish",
+  "native_name": "Español"
+ },
+ {
+  "code": "sv",
+  "name": "Swedish",
+  "native_name": "Svenska"
+ },
+ {
+  "code": "th",
+  "name": "Thai",
+  "native_name": "ไทย"
+ },
+ {
+  "code": "tr",
+  "name": "Turkish",
+  "native_name": "Türkçe"
+ },
+ {
+  "code": "uk",
+  "name": "Ukrainian",
+  "native_name": "Українська"
+ },
+ {
+  "code": "uz",
+  "name": "Uzbek",
+  "native_name": "Oʻzbek"
+ },
+ {
+  "code": "vi",
+  "name": "Vietnamese",
+  "native_name": "Tiếng Việt"
+ },
+ {
+  "code": "eo",
+  "name": "Esperanto",
+  "native_name": null
+ }
+]

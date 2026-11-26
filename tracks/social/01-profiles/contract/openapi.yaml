@@ -1,0 +1,533 @@
+openapi: 3.1.0
+info:
+  title: Kadr API — lab 01 (profiles and registration)
+  version: 1.0.0
+  description: |
+    Kadr API contract for the MVP: reference data (countries, languages, interests), user
+    registration and profiles, people search.
+
+    General rules:
+    - Request and response bodies are JSON. Unknown fields in requests are ignored.
+    - All timestamps are RFC 3339 in UTC, at least millisecond precision (`2026-11-26T10:00:00.123Z`).
+    - Dates without time are `YYYY-MM-DD`.
+    - Every error has the same format (`Error`) and code:
+      `validation` → 422, `not_found` → 404, `conflict` / `in_use` / `has_children` → 409.
+    - Codes in the path (`{code}`) and in filters are case-insensitive.
+    - No authentication in this lab: all endpoints are open.
+
+servers:
+  - url: http://localhost:8080
+
+tags:
+  - name: system
+  - name: reference
+  - name: users
+
+paths:
+  /health:
+    get:
+      tags: [system]
+      summary: Liveness check. Must answer 200 when the service is ready to work.
+      responses:
+        "200": { description: OK }
+
+  # ───────────────────────── countries ─────────────────────────
+  /countries:
+    get:
+      tags: [reference]
+      summary: All countries, sorted by name.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Country" } }
+
+  /countries/{code}:
+    parameters:
+      - $ref: "#/components/parameters/CountryCode"
+    get:
+      tags: [reference]
+      responses:
+        "200": { $ref: "#/components/responses/Country" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [reference]
+      summary: Create or fully replace a country (upsert).
+      description: |
+        The code is normalised to upper case (`ru` → `RU`).
+        An invalid code (not two Latin letters) → 422 with `fields.code`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CountryInput" }
+      responses:
+        "201": { $ref: "#/components/responses/Country" }
+        "200": { $ref: "#/components/responses/Country" }
+        "422": { $ref: "#/components/responses/Validation" }
+    delete:
+      tags: [reference]
+      description: |
+        Cannot delete a country that users reference — including deleted users who can
+        still be restored → 409 `in_use`.
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  # ───────────────────────── languages ─────────────────────────
+  /languages:
+    get:
+      tags: [reference]
+      summary: All languages, sorted by name.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Language" } }
+
+  /languages/{code}:
+    parameters:
+      - $ref: "#/components/parameters/LanguageCode"
+    get:
+      tags: [reference]
+      responses:
+        "200": { $ref: "#/components/responses/Language" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [reference]
+      summary: Create or fully replace a language (upsert). The code is normalised to lower case.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LanguageInput" }
+      responses:
+        "201": { $ref: "#/components/responses/Language" }
+        "200": { $ref: "#/components/responses/Language" }
+        "422": { $ref: "#/components/responses/Validation" }
+    delete:
+      tags: [reference]
+      description: Same as for countries — 409 `in_use` if any user (including restorable deleted ones) references it.
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  # ───────────────────────── interests ─────────────────────────
+  /interests:
+    get:
+      tags: [reference]
+      summary: The whole interest tree.
+      description: Root nodes and each node's children are sorted by name.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/InterestNode" } }
+    post:
+      tags: [reference]
+      summary: Create an interest.
+      description: |
+        Interests form a tree **no more than 3 levels deep** (root → child → grandchild).
+        - slug is already taken → 409 `conflict`, `fields.slug`
+        - parent does not exist or the depth would exceed 3 → 422, `fields.parent`
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/InterestInput" }
+      responses:
+        "201": { $ref: "#/components/responses/Interest" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Validation" }
+
+  /interests/{slug}:
+    parameters:
+      - name: slug
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [reference]
+      responses:
+        "200": { $ref: "#/components/responses/Interest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [reference]
+      summary: Rename and/or move to another parent (the whole subtree moves with it).
+      description: |
+        - `parent: null` makes the node a root.
+        - Moving a node under itself or under one of its descendants → 422, `fields.parent`.
+        - If after the move the depth of any node in the subtree exceeds 3 → 422, `fields.parent`.
+        - After a move, `path` must be correct for **every** descendant.
+        - slug cannot be changed (ignored if sent).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, minLength: 1, maxLength: 60 }
+                parent: { type: [string, "null"] }
+      responses:
+        "200": { $ref: "#/components/responses/Interest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/Validation" }
+    delete:
+      tags: [reference]
+      description: |
+        - the node has children → 409 `has_children`
+        - users reference it (including restorable deleted ones) → 409 `in_use`
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  # ───────────────────────── users ─────────────────────────
+  /users:
+    post:
+      tags: [users]
+      summary: Registration.
+      description: |
+        - `username` is **case-insensitive unique**, but is stored and returned as typed
+          (`Alice` and `alice` are the same user; it is shown as `Alice`).
+        - `email` is case-insensitive unique and is stored lower-cased.
+        - username and/or email taken → 409 `conflict`, with **every** taken field in `fields`.
+        - The password is never returned in any response.
+        - `languages` keeps the client's order (the first one is the primary language).
+        - `interests` in the response are sorted by slug.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UserCreate" }
+      responses:
+        "201": { $ref: "#/components/responses/User" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Validation" }
+    get:
+      tags: [users]
+      summary: People search.
+      description: |
+        Returns only active (not deleted) users, **newest first**
+        (`created_at` desc; ties broken by `id`). Filters combine with AND.
+
+        - `interest` matches users who have that interest **or any of its descendants**.
+        - `q` is a username prefix, case-insensitive.
+        - Pagination is cursor-based: `next_cursor` from the response goes into `cursor` of the next request.
+          `next_cursor: null` means this is the last page. The cursor is an opaque string of your choice.
+        - A filter with an unknown value (non-existent country, etc.) is not an error: it returns an empty list.
+        - Invalid `limit` or `cursor` → 422.
+      parameters:
+        - { name: country, in: query, schema: { type: string } }
+        - { name: language, in: query, schema: { type: string } }
+        - { name: interest, in: query, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string, minLength: 1 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/UserSummary" } }
+                  next_cursor: { type: [string, "null"] }
+        "422": { $ref: "#/components/responses/Validation" }
+
+  /users/{username}:
+    parameters:
+      - name: username
+        in: path
+        required: true
+        description: Case-insensitive.
+        schema: { type: string }
+    get:
+      tags: [users]
+      description: A deleted user → 404.
+      responses:
+        "200": { $ref: "#/components/responses/User" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [users]
+      summary: Partial update.
+      description: |
+        Only the fields present are changed. Validation is the same as for registration.
+        - `null` for an optional field (`bio`, `birth_date`, `country`) clears it;
+          `null` for a required field → 422.
+        - `languages` / `interests` replace the whole set (`[]` clears it).
+        - Changing `username` / `email` is allowed, with the same uniqueness rules;
+          after a rename the old username → 404.
+        - `updated_at` changes on every successful PATCH.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UserPatch" }
+      responses:
+        "200": { $ref: "#/components/responses/User" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Validation" }
+    delete:
+      tags: [users]
+      summary: Delete the account (it can be restored within 30 days).
+      description: |
+        **The username and email become free immediately** — someone else can register with them.
+        A deleted user does not appear anywhere (GET → 404, not in search).
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, username, deleted_at, restore_until]
+                properties:
+                  id: { type: string }
+                  username: { type: string }
+                  deleted_at: { type: string, format: date-time }
+                  restore_until: { type: string, format: date-time, description: "deleted_at + 30 days" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /users/deleted/{id}/restore:
+    post:
+      tags: [users]
+      summary: Restore a deleted account.
+      description: |
+        - id is unknown, malformed, the user is not deleted, or 30 days have passed → 404.
+        - The username or email has been taken by someone else in the meantime → 409 `conflict`
+          with the taken fields in `fields`. Nothing is restored.
+        - On success the user is the same as before deletion (same id, profile, links).
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/User" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+components:
+  parameters:
+    CountryCode:
+      name: code
+      in: path
+      required: true
+      description: ISO 3166-1 alpha-2, case-insensitive.
+      schema: { type: string, pattern: "^[A-Za-z]{2}$" }
+    LanguageCode:
+      name: code
+      in: path
+      required: true
+      description: ISO 639-1, case-insensitive.
+      schema: { type: string, pattern: "^[A-Za-z]{2}$" }
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string, enum: [validation, not_found, conflict, in_use, has_children] }
+            message: { type: string }
+            fields:
+              type: object
+              description: "Field → description of the problem. Required for `validation` and `conflict`."
+              additionalProperties: { type: string }
+
+    Country:
+      type: object
+      required: [code, name, phone_code]
+      properties:
+        code: { type: string, example: RU }
+        name: { type: string, example: Russia }
+        phone_code: { type: [string, "null"], example: "+7" }
+    CountryInput:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        phone_code: { type: [string, "null"], pattern: "^\\+[0-9]{1,4}$" }
+
+    Language:
+      type: object
+      required: [code, name, native_name]
+      properties:
+        code: { type: string, example: en }
+        name: { type: string, example: English }
+        native_name: { type: [string, "null"], example: English }
+    LanguageInput:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        native_name: { type: [string, "null"], maxLength: 100 }
+
+    InterestInput:
+      type: object
+      required: [slug, name]
+      properties:
+        slug: { type: string, pattern: "^[a-z0-9-]{2,40}$" }
+        name: { type: string, minLength: 1, maxLength: 60 }
+        parent: { type: [string, "null"], description: slug of the parent }
+    Interest:
+      type: object
+      required: [slug, name, parent, path, children]
+      properties:
+        slug: { type: string, example: street-photo }
+        name: { type: string, example: Street photography }
+        parent: { type: [string, "null"], example: photo }
+        path:
+          type: array
+          items: { type: string }
+          description: slugs from the root down to the node itself
+          example: [art, photo, street-photo]
+        children:
+          type: array
+          description: direct children, sorted by name
+          items:
+            type: object
+            required: [slug, name]
+            properties:
+              slug: { type: string }
+              name: { type: string }
+    InterestNode:
+      type: object
+      required: [slug, name, children]
+      properties:
+        slug: { type: string }
+        name: { type: string }
+        children: { type: array, items: { $ref: "#/components/schemas/InterestNode" } }
+
+    UserCreate:
+      type: object
+      required: [username, email, password, display_name]
+      properties:
+        username: { type: string, pattern: "^[A-Za-z0-9_]{3,30}$" }
+        email: { type: string, maxLength: 254, description: "local@domain, a simple check" }
+        password: { type: string, minLength: 8, maxLength: 72 }
+        display_name: { type: string, minLength: 1, maxLength: 60 }
+        bio: { type: [string, "null"], maxLength: 300 }
+        birth_date:
+          type: [string, "null"]
+          format: date
+          description: not in the future; the user is at least 13 years old (as of today, UTC)
+        country: { type: [string, "null"], description: an existing country code }
+        languages:
+          type: array
+          maxItems: 5
+          uniqueItems: true
+          items: { type: string }
+          description: existing language codes, in priority order
+        interests:
+          type: array
+          maxItems: 10
+          uniqueItems: true
+          items: { type: string }
+          description: slugs of existing interests, any level of the tree
+    UserPatch:
+      type: object
+      description: Same fields as UserCreate, all optional.
+      properties:
+        username: { type: string }
+        email: { type: string }
+        password: { type: string }
+        display_name: { type: string }
+        bio: { type: [string, "null"] }
+        birth_date: { type: [string, "null"], format: date }
+        country: { type: [string, "null"] }
+        languages: { type: array, items: { type: string } }
+        interests: { type: array, items: { type: string } }
+
+    User:
+      type: object
+      required: [id, username, email, display_name, bio, birth_date, country, languages, interests, created_at, updated_at]
+      properties:
+        id: { type: string, description: opaque id, the format is your choice }
+        username: { type: string, example: Alice }
+        email: { type: string, example: alice@example.com }
+        display_name: { type: string }
+        bio: { type: [string, "null"] }
+        birth_date: { type: [string, "null"], format: date }
+        country:
+          oneOf:
+            - type: "null"
+            - type: object
+              required: [code, name]
+              properties:
+                code: { type: string }
+                name: { type: string }
+        languages:
+          type: array
+          description: in the order given by the client
+          items:
+            type: object
+            required: [code, name]
+            properties:
+              code: { type: string }
+              name: { type: string }
+        interests:
+          type: array
+          description: sorted by slug
+          items:
+            type: object
+            required: [slug, name]
+            properties:
+              slug: { type: string }
+              name: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    UserSummary:
+      type: object
+      required: [id, username, display_name, country]
+      properties:
+        id: { type: string }
+        username: { type: string }
+        display_name: { type: string }
+        country: { type: [string, "null"], description: country code }
+
+  responses:
+    Country:
+      description: Country
+      content: { application/json: { schema: { $ref: "#/components/schemas/Country" } } }
+    Language:
+      description: Language
+      content: { application/json: { schema: { $ref: "#/components/schemas/Language" } } }
+    Interest:
+      description: Interest
+      content: { application/json: { schema: { $ref: "#/components/schemas/Interest" } } }
+    User:
+      description: User
+      content: { application/json: { schema: { $ref: "#/components/schemas/User" } } }
+    NotFound:
+      description: Not found
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Conflict:
+      description: Conflict (conflict / in_use / has_children)
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Validation:
+      description: Validation error
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }

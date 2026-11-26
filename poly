@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Shortcut: ./poly <command>  (the runner lives in bin/poly)
+exec "$(dirname "${BASH_SOURCE[0]}")/bin/poly" "$@"

@@ -1,0 +1,202 @@
+[
+ {
+  "slug": "art",
+  "name": "Art",
+  "parent": null
+ },
+ {
+  "slug": "photo",
+  "name": "Photography",
+  "parent": "art"
+ },
+ {
+  "slug": "street-photo",
+  "name": "Street photography",
+  "parent": "photo"
+ },
+ {
+  "slug": "portrait",
+  "name": "Portrait",
+  "parent": "photo"
+ },
+ {
+  "slug": "film-photo",
+  "name": "Film photography",
+  "parent": "photo"
+ },
+ {
+  "slug": "landscape-photo",
+  "name": "Landscape",
+  "parent": "photo"
+ },
+ {
+  "slug": "painting",
+  "name": "Painting",
+  "parent": "art"
+ },
+ {
+  "slug": "watercolor",
+  "name": "Watercolor",
+  "parent": "painting"
+ },
+ {
+  "slug": "oil",
+  "name": "Oil painting",
+  "parent": "painting"
+ },
+ {
+  "slug": "design",
+  "name": "Design",
+  "parent": "art"
+ },
+ {
+  "slug": "graphic-design",
+  "name": "Graphic design",
+  "parent": "design"
+ },
+ {
+  "slug": "interior",
+  "name": "Interior design",
+  "parent": "design"
+ },
+ {
+  "slug": "travel",
+  "name": "Travel",
+  "parent": null
+ },
+ {
+  "slug": "hiking",
+  "name": "Hiking",
+  "parent": "travel"
+ },
+ {
+  "slug": "mountains",
+  "name": "Mountains",
+  "parent": "hiking"
+ },
+ {
+  "slug": "city-trips",
+  "name": "City trips",
+  "parent": "travel"
+ },
+ {
+  "slug": "road-trips",
+  "name": "Road trips",
+  "parent": "travel"
+ },
+ {
+  "slug": "food",
+  "name": "Food",
+  "parent": null
+ },
+ {
+  "slug": "cooking",
+  "name": "Cooking",
+  "parent": "food"
+ },
+ {
+  "slug": "baking",
+  "name": "Baking",
+  "parent": "cooking"
+ },
+ {
+  "slug": "vegan",
+  "name": "Vegan cooking",
+  "parent": "cooking"
+ },
+ {
+  "slug": "coffee",
+  "name": "Coffee",
+  "parent": "food"
+ },
+ {
+  "slug": "wine",
+  "name": "Wine",
+  "parent": "food"
+ },
+ {
+  "slug": "sport",
+  "name": "Sport",
+  "parent": null
+ },
+ {
+  "slug": "running",
+  "name": "Running",
+  "parent": "sport"
+ },
+ {
+  "slug": "marathon",
+  "name": "Marathon",
+  "parent": "running"
+ },
+ {
+  "slug": "trail-running",
+  "name": "Trail running",
+  "parent": "running"
+ },
+ {
+  "slug": "cycling",
+  "name": "Cycling",
+  "parent": "sport"
+ },
+ {
+  "slug": "yoga",
+  "name": "Yoga",
+  "parent": "sport"
+ },
+ {
+  "slug": "climbing",
+  "name": "Climbing",
+  "parent": "sport"
+ },
+ {
+  "slug": "tech",
+  "name": "Technology",
+  "parent": null
+ },
+ {
+  "slug": "programming",
+  "name": "Programming",
+  "parent": "tech"
+ },
+ {
+  "slug": "databases",
+  "name": "Databases",
+  "parent": "programming"
+ },
+ {
+  "slug": "gamedev",
+  "name": "Game development",
+  "parent": "programming"
+ },
+ {
+  "slug": "gadgets",
+  "name": "Gadgets",
+  "parent": "tech"
+ },
+ {
+  "slug": "music",
+  "name": "Music",
+  "parent": null
+ },
+ {
+  "slug": "concerts",
+  "name": "Concerts",
+  "parent": "music"
+ },
+ {
+  "slug": "vinyl",
+  "name": "Vinyl",
+  "parent": "music"
+ },
+ {
+  "slug": "pets",
+  "name": "Pets",
+  "parent": null
+ },
+ {
+  "slug": "books",
+  "name": "Books",
+  "parent": null
+ }
+]

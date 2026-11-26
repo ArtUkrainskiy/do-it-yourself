@@ -1,0 +1,192 @@
+[
+ {
+  "code": "AR",
+  "name": "Argentina",
+  "phone_code": "+54"
+ },
+ {
+  "code": "AM",
+  "name": "Armenia",
+  "phone_code": "+374"
+ },
+ {
+  "code": "AU",
+  "name": "Australia",
+  "phone_code": "+61"
+ },
+ {
+  "code": "AT",
+  "name": "Austria",
+  "phone_code": "+43"
+ },
+ {
+  "code": "BY",
+  "name": "Belarus",
+  "phone_code": "+375"
+ },
+ {
+  "code": "BR",
+  "name": "Brazil",
+  "phone_code": "+55"
+ },
+ {
+  "code": "CA",
+  "name": "Canada",
+  "phone_code": "+1"
+ },
+ {
+  "code": "CN",
+  "name": "China",
+  "phone_code": "+86"
+ },
+ {
+  "code": "CZ",
+  "name": "Czechia",
+  "phone_code": "+420"
+ },
+ {
+  "code": "EG",
+  "name": "Egypt",
+  "phone_code": "+20"
+ },
+ {
+  "code": "FI",
+  "name": "Finland",
+  "phone_code": "+358"
+ },
+ {
+  "code": "FR",
+  "name": "France",
+  "phone_code": "+33"
+ },
+ {
+  "code": "GE",
+  "name": "Georgia",
+  "phone_code": "+995"
+ },
+ {
+  "code": "DE",
+  "name": "Germany",
+  "phone_code": "+49"
+ },
+ {
+  "code": "IN",
+  "name": "India",
+  "phone_code": "+91"
+ },
+ {
+  "code": "ID",
+  "name": "Indonesia",
+  "phone_code": "+62"
+ },
+ {
+  "code": "IL",
+  "name": "Israel",
+  "phone_code": "+972"
+ },
+ {
+  "code": "IT",
+  "name": "Italy",
+  "phone_code": "+39"
+ },
+ {
+  "code": "JP",
+  "name": "Japan",
+  "phone_code": "+81"
+ },
+ {
+  "code": "KZ",
+  "name": "Kazakhstan",
+  "phone_code": "+7"
+ },
+ {
+  "code": "KR",
+  "name": "South Korea",
+  "phone_code": "+82"
+ },
+ {
+  "code": "MX",
+  "name": "Mexico",
+  "phone_code": "+52"
+ },
+ {
+  "code": "NL",
+  "name": "Netherlands",
+  "phone_code": "+31"
+ },
+ {
+  "code": "PL",
+  "name": "Poland",
+  "phone_code": "+48"
+ },
+ {
+  "code": "PT",
+  "name": "Portugal",
+  "phone_code": "+351"
+ },
+ {
+  "code": "RS",
+  "name": "Serbia",
+  "phone_code": "+381"
+ },
+ {
+  "code": "RU",
+  "name": "Russia",
+  "phone_code": "+7"
+ },
+ {
+  "code": "ES",
+  "name": "Spain",
+  "phone_code": "+34"
+ },
+ {
+  "code": "SE",
+  "name": "Sweden",
+  "phone_code": "+46"
+ },
+ {
+  "code": "TH",
+  "name": "Thailand",
+  "phone_code": "+66"
+ },
+ {
+  "code": "TR",
+  "name": "Türkiye",
+  "phone_code": "+90"
+ },
+ {
+  "code": "UA",
+  "name": "Ukraine",
+  "phone_code": "+380"
+ },
+ {
+  "code": "AE",
+  "name": "United Arab Emirates",
+  "phone_code": "+971"
+ },
+ {
+  "code": "GB",
+  "name": "United Kingdom",
+  "phone_code": "+44"
+ },
+ {
+  "code": "US",
+  "name": "United States",
+  "phone_code": "+1"
+ },
+ {
+  "code": "UZ",
+  "name": "Uzbekistan",
+  "phone_code": "+998"
+ },
+ {
+  "code": "VN",
+  "name": "Vietnam",
+  "phone_code": "+84"
+ },
+ {
+  "code": "AQ",
+  "name": "Antarctica",
+  "phone_code": null
+ }
+]

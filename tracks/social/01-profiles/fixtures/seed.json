@@ -1,0 +1,23 @@
+[
+ {
+  "method": "PUT",
+  "path": "/countries/{code}",
+  "file": "countries.json",
+  "exclude": [
+   "code"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/languages/{code}",
+  "file": "languages.json",
+  "exclude": [
+   "code"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/interests",
+  "file": "interests.json"
+ }
+]

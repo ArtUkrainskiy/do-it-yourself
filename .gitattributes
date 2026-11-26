@@ -1,0 +1,3 @@
+# Scripts must have LF even on Windows, otherwise bash breaks on \r
+* text=auto eol=lf
+*.png binary
