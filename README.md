@@ -16,9 +16,12 @@ nothing else to install. Windows: run it from WSL2.
 ```bash
 git clone git@github.com:ArtUkrainskiy/do-it-yourself.git && cd do-it-yourself
 
-./poly setup                         # once: checks the environment, pulls images, creates .env
-./poly start social/01 postgres      # starts the DB and shows the task (or mysql / mongo)
+./poly setup postgres                # once: checks the environment, pulls the DB image + tools, creates .env
+./poly start social/01               # starts the DB and shows the task
 ```
+
+`setup` without arguments takes the DB from `POLY_DB` (postgres by default), `setup all` pulls all three.
+You can switch DBs at any time: `./poly start social/01 mysql` pulls the missing image itself.
 
 Then write the service in any language at `http://localhost:8080` (`GET /health` → 200),
 connecting to the DB with the string `./poly start` printed, and run:
@@ -44,7 +47,8 @@ The plan and the open questions are in [BACKLOG.md](BACKLOG.md).
 
 ```
 ./poly start <lab> [db]      start the DB and show the task
-./poly setup | doctor        prepare / check the environment
+./poly setup [db|all]        prepare the environment (images of the chosen DB or all)
+./poly doctor                check the environment
 ./poly db up|down|status|url|shell|reset|logs
 ./poly labs                  list of labs
 ./poly test <lab> [-v]       contract tests

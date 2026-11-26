@@ -36,7 +36,9 @@ poly — the sqlpolygon runner
 Getting started:
   poly start <lab> [postgres|mysql|mongo]
                                       one command: start the DB and show what to do in the lab
-  poly setup                          check the environment and pull every image in advance
+  poly setup [postgres|mysql|mongo|all]
+                                      check the environment and pull images of the chosen DB
+                                      (default: $POLY_DB) + tools
   poly doctor                         check Docker, ports and the service
 
 Database (one engine at a time):
@@ -339,14 +341,29 @@ cmd_doctor() {
 }
 
 cmd_setup() {
+  local engine="${1:-$DEFAULT_DB}" engines=()
+  case "$engine" in
+    all) engines=("${ENGINES[@]}") ;;
+    postgres|mysql|mongo) engines=("$engine") ;;
+    *) die "usage: poly setup [postgres|mysql|mongo|all]" ;;
+  esac
   cmd_doctor || die "fix the problems above and run again"
-  note "pulling images (once, ~1.5 GB)"
-  local img
-  for img in $(grep -E '^\s+image:' "$ROOT/infra/compose.yml" | awk '{print $2}') "$HURL_IMAGE" "$PY_IMAGE"; do
+  note "pulling images: ${engines[*]} + test tools"
+  local e img images=()
+  for e in "${engines[@]}"; do
+    images+=($("${COMPOSE[@]}" --profile "$e" config --images "$e"))
+  done
+  for img in "${images[@]}" "$HURL_IMAGE" "$PY_IMAGE"; do
     docker pull -q "$img" >/dev/null && ok "$img" || die "failed to pull $img"
   done
-  [ -f "$ROOT/.env" ] || { cp "$ROOT/.env.example" "$ROOT/.env"; ok "created .env from .env.example"; }
-  ok "ready. Next: ./poly start social/01 postgres"
+  if [ ! -f "$ROOT/.env" ]; then
+    local def="$DEFAULT_DB"
+    [ "$engine" != all ] && def="$engine"
+    sed "s/^POLY_DB=.*/POLY_DB=$def/" "$ROOT/.env.example" > "$ROOT/.env"
+    ok "created .env (default DB: $def)"
+  fi
+  local next="$engine"; [ "$engine" = all ] && next="$DEFAULT_DB"
+  ok "ready. Next: ./poly start social/01 $next"
 }
 
 cmd_start() {
@@ -385,7 +402,7 @@ EOF
 # ───────────────────────── dispatch ─────────────────────────
 case "${1:-help}" in
   start)  shift; cmd_start "$@" ;;
-  setup)  cmd_setup ;;
+  setup)  shift; cmd_setup "$@" ;;
   doctor) cmd_doctor ;;
   db)    shift; cmd_db "$@" ;;
   labs)  cmd_labs ;;
