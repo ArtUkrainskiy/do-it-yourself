@@ -49,6 +49,7 @@ The plan and the open questions are in [BACKLOG.md](BACKLOG.md).
 ./poly start <lab> [db]      start the DB and show the task
 ./poly setup [db|all]        prepare the environment (images of the chosen DB or all)
 ./poly doctor                check the environment
+./poly uninstall             remove everything: containers, DB data, images (with confirmation)
 ./poly db up|down|status|url|shell|reset|logs
 ./poly labs                  list of labs
 ./poly test <lab> [-v]       contract tests
@@ -91,3 +92,14 @@ Login/password `polygon` / `polygon`, database `polygon`. One engine runs at a t
 
 On Linux, test containers use `--network host`. On macOS/Windows they reach the service via
 `host.docker.internal`, so there **the service must listen on `0.0.0.0`**, not on `127.0.0.1`.
+
+## Removing everything
+
+```bash
+./poly uninstall                 # containers, volumes with DB data, network and polygon images (the size is shown before removing)
+./poly uninstall --keep-images   # only containers and data, keep images for a quick restart
+```
+
+It shows the list and asks for confirmation (`--yes` skips it). It only touches what belongs to the polygon.
+An image that another project's container uses is skipped. Delete the repo folder by hand.
+

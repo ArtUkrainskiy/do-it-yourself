@@ -40,6 +40,8 @@ Getting started:
                                       check the environment and pull images of the chosen DB
                                       (default: $POLY_DB) + tools
   poly doctor                         check Docker, ports and the service
+  poly uninstall [--keep-images] [--yes]
+                                      remove everything: containers, DB data, images
 
 Database (one engine at a time):
   poly db up [postgres|mysql|mongo]   start the engine (stops the others; default $POLY_DB)
@@ -366,6 +368,70 @@ cmd_setup() {
   ok "ready. Next: ./poly start social/01 $next"
 }
 
+cmd_uninstall() {
+  local yes=0 keep_images=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --yes|-y)      yes=1 ;;
+      --keep-images) keep_images=1 ;;
+      *) die "usage: poly uninstall [--keep-images] [--yes]" ;;
+    esac
+    shift
+  done
+  require_docker
+
+  local containers volumes networks images=() img e users
+  containers=$(docker ps -a --filter "label=com.docker.compose.project=$PROJECT" --format '{{.Names}}')
+  volumes=$(docker volume ls -q --filter "name=^${PROJECT}-")
+  networks=$(docker network ls --filter "label=com.docker.compose.project=$PROJECT" --format '{{.Name}}')
+  if [ $keep_images -eq 0 ]; then
+    local all=()
+    for e in "${ENGINES[@]}"; do all+=($("${COMPOSE[@]}" --profile "$e" config --images "$e")); done
+    all+=("$HURL_IMAGE" "$PY_IMAGE")
+    for img in "${all[@]}"; do
+      [ -n "$(docker images -q "$img" 2>/dev/null)" ] || continue
+      # an image is skipped if a container that is NOT ours uses it
+      users=$(docker ps -a --filter "ancestor=$img" --format '{{.Names}} {{.Label "com.docker.compose.project"}}' \
+              | awk -v p="$PROJECT" '$2 != p {print $1}')
+      if [ -n "$users" ]; then
+        warn "keeping $img — it is used by other containers: $(echo $users)"
+      else
+        images+=("$img")
+      fi
+    done
+  fi
+
+  if [ -z "$containers$volumes$networks" ] && [ ${#images[@]} -eq 0 ]; then
+    ok "nothing to remove — sqlpolygon is already cleaned up"; return 0
+  fi
+
+  echo "Will be removed:"
+  [ -n "$containers" ] && echo "  containers: $(echo $containers)"
+  [ -n "$volumes" ]    && echo "  volumes (ALL DB data): $(echo $volumes)"
+  [ -n "$networks" ]   && echo "  networks: $(echo $networks)"
+  if [ ${#images[@]} -gt 0 ]; then
+    local size
+    size=$(docker image inspect -f '{{.Size}}' "${images[@]}" 2>/dev/null | awk '{s+=$1} END {printf "%.1f GB", s/1e9}')
+    echo "  images ($size): ${images[*]}"
+  fi
+  echo "Untouched: the repo folder, .env, solutions/ and other Docker projects."
+
+  if [ $yes -eq 0 ]; then
+    [ -t 0 ] || die "non-interactive mode: add --yes"
+    printf '\nRemove? [y/N] '
+    local ans; read -r ans
+    case "$ans" in y|Y|yes|д|Д|да) ;; *) echo "cancelled"; return 0 ;; esac
+  fi
+
+  [ -n "$containers" ] && docker rm -f $containers >/dev/null && ok "containers removed"
+  [ -n "$volumes" ]    && docker volume rm $volumes >/dev/null && ok "volumes removed"
+  [ -n "$networks" ]   && docker network rm $networks >/dev/null && ok "networks removed"
+  if [ ${#images[@]} -gt 0 ]; then
+    docker rmi "${images[@]}" >/dev/null && ok "images removed"
+  fi
+  ok "done. To start again: ./poly setup"
+}
+
 cmd_start() {
   local id="" engine=""
   while [ $# -gt 0 ]; do
@@ -404,6 +470,7 @@ case "${1:-help}" in
   start)  shift; cmd_start "$@" ;;
   setup)  shift; cmd_setup "$@" ;;
   doctor) cmd_doctor ;;
+  uninstall) shift; cmd_uninstall "$@" ;;
   db)    shift; cmd_db "$@" ;;
   labs)  cmd_labs ;;
   seed)  shift; cmd_seed "$@" ;;
