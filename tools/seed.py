@@ -13,7 +13,8 @@ service only through the contract. Steps are described in <lab>/fixtures/seed.js
 - exclude lists the fields removed from the request body (they are already in the path)
 - any 2xx and 409 (already exists) count as success: seeding is idempotent
 
-Usage: python seed.py <lab_dir> <base_url>
+Usage: python seed.py <lab_dir> <base_url> [file ...]
+  file ... — load only these fixture files (e.g. countries.json); default: all of seed.json
 Standard library only: it runs in a bare python:3.12-slim.
 """
 import json
@@ -35,15 +36,22 @@ def call(method, url, body):
 
 
 def main():
-    if len(sys.argv) != 3:
-        sys.exit("usage: seed.py <lab_dir> <base_url>")
+    if len(sys.argv) < 3:
+        sys.exit("usage: seed.py <lab_dir> <base_url> [file ...]")
     lab, base = Path(sys.argv[1]), sys.argv[2].rstrip("/")
+    only = set(sys.argv[3:])
     plan_file = lab / "fixtures" / "seed.json"
     if not plan_file.exists():
         print("seed: no fixtures/seed.json in this lab, nothing to load")
         return
     failed = 0
-    for step in json.loads(plan_file.read_text()):
+    plan = json.loads(plan_file.read_text())
+    unknown = only - {step["file"] for step in plan}
+    if unknown:
+        sys.exit(f"seed: not in seed.json: {', '.join(sorted(unknown))}")
+    for step in plan:
+        if only and step["file"] not in only:
+            continue
         records = json.loads((lab / "fixtures" / step["file"]).read_text())
         exclude = set(step.get("exclude", []))
         ok = skipped = 0

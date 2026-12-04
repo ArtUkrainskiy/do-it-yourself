@@ -1,0 +1,45 @@
+# Steps of the lab: `./poly check` walks them in order and stops at the first red one.
+# Every step re-runs all the previous ones, so a regression shows up at once.
+# Format (kept flat on purpose, the runner reads it without a YAML library):
+#   id      short name, also used in commit messages
+#   title   one line
+#   goal    what to do in this step (shown when the step is next)
+#   tests   hurl files from tests/stage1/ without the extension, space-separated
+#   seed    fixture files to load through the API before this step (the tests rely on them)
+title: Profiles and registration
+steps:
+  - id: health
+    title: The service is up
+    goal: GET /health returns 200. Connect to the DB (./poly db url), nothing else yet.
+    tests: 00-health
+  - id: countries
+    title: Countries CRUD
+    goal: GET/PUT/DELETE /countries. Code is upper-cased; PUT is an upsert (201 new, 200 updated). The runner loads fixtures/countries.json through your PUT first.
+    tests: 10-countries
+    seed: countries.json
+  - id: languages
+    title: Languages CRUD
+    goal: Same pattern as countries, code is lower-cased, native_name may be null.
+    tests: 11-languages
+    seed: languages.json
+  - id: interests
+    title: The interest tree
+    goal: At most 3 levels, path to the root, a move takes the subtree, cycles are a 422.
+    tests: 12-interests
+    seed: interests.json
+  - id: register
+    title: Registration and profile
+    goal: POST /users, GET /users/{username}. Alice and alice are one user.
+    tests: 19-reference-data 20-users-create
+  - id: update
+    title: Partial update
+    goal: PATCH changes only the fields sent; a failed request changes nothing.
+    tests: 21-users-update
+  - id: delete
+    title: Delete and restore
+    goal: Delete frees username and email at once; restore within 30 days if nobody took them.
+    tests: 22-users-delete-restore
+  - id: search
+    title: Search and pagination
+    goal: Filters, the interest subtree, a literal q prefix, a stable cursor instead of an offset.
+    tests: 23-users-search

@@ -22,11 +22,27 @@ collections it lives in is up to you.**
 3. Write the service in any language. Requirements:
    - listens on `http://localhost:8080` (or set `POLY_APP_URL`), answers `GET /health`;
    - connection string: `./poly db url`.
-4. Run it: `./poly test social/01`. The runner first loads the reference data **through your API**
-   (`PUT /countries/{code}`, `PUT /languages/{code}`, `POST /interests`), then runs the contract tests.
-5. Iterate until everything is green. Then — `./poly solve social/01`.
+4. Go step by step with `./poly check` (or keep `./poly watch` open). Make a step green, commit, take the next one.
+   The reference data is loaded **through your API** right before the step that needs it
+   (`PUT /countries/{code}`, `PUT /languages/{code}`, `POST /interests`).
+5. When all steps are green — `./poly solve social/01`.
 
-Where to put your code: wherever you like. `solutions/` in the repo root is in `.gitignore`.
+Where to put your code: your own git repo in `solutions/` (see the root README, "Where to write code").
+
+## Steps
+
+| # | Step | What to do | Reference data loaded before it |
+|---|---|---|---|
+| 1 | health | `GET /health` → 200, connect to the DB | — |
+| 2 | countries | CRUD of countries, upsert via `PUT` | `countries.json` |
+| 3 | languages | CRUD of languages | `languages.json` |
+| 4 | interests | the tree: depth ≤ 3, path, moving a subtree, cycles | `interests.json` |
+| 5 | register | registration and profile, case-insensitive username | — |
+| 6 | update | partial update, atomic failures | — |
+| 7 | delete | deletion and restore | — |
+| 8 | search | filters, interest subtree, literal `q`, cursor | — |
+
+The steps and their tests are in [`lab.yaml`](lab.yaml).
 
 ## Things the contract is strict about (read it before designing)
 
@@ -43,7 +59,7 @@ Where to put your code: wherever you like. `solutions/` in the repo root is in `
 
 | Stage | What is checked | Status |
 |---|---|---|
-| 1 — Correctness | the contract, validation, uniqueness, deletion and restore, tree, search, pagination (~140 requests) | ready: `./poly test social/01` |
+| 1 — Correctness | the contract, validation, uniqueness, deletion and restore, tree, search, pagination (~140 requests, 8 steps) | ready: `./poly check` |
 | 2 — Volume and concurrency | 1M users with skew (half of them in 3 countries, "popular" interests), bulk import from the legacy system, parallel registration races, budgets for search and profile p95 | planned |
 
 ## Useful commands

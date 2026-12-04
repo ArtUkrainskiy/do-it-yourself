@@ -24,14 +24,62 @@ git clone git@github.com:ArtUkrainskiy/do-it-yourself.git && cd do-it-yourself
 You can switch DBs at any time: `./poly start social/01 mysql` pulls the missing image itself.
 
 Then write the service in any language at `http://localhost:8080` (`GET /health` → 200),
-connecting to the DB with the string `./poly start` printed, and run:
+connecting to the DB with the string `./poly start` printed.
+
+## Working on a lab: step by step
+
+A lab is split into steps (`lab.yaml`): the service is up → countries → languages → the interest tree →
+registration → … You make one step green, commit, move on. Day to day you need one command:
 
 ```bash
-./poly test social/01                # load reference data through your API + contract tests
-./poly solve social/01               # walkthrough and interview questions — LAST
+./poly check                         # which steps are green, what is broken, what to do next
 ```
 
-Where to put your code: `solutions/` (it is in `.gitignore`) or a separate repo.
+```
+social/01-profiles Profiles and registration · db postgres · service http://localhost:8080
+
+  ✓ 1 health     The service is up          1 req
+  ✓ 2 countries  Countries CRUD             11 req
+  ✗ 3 languages  Languages CRUD             ← you are here
+  · 4 interests  The interest tree
+  ...
+
+error: Assert failure
+  --> tracks/social/01-profiles/tests/stage1/11-languages.hurl:12:0
+  ...
+Step 3 Languages CRUD: Same pattern as countries, code is lower-cased, native_name may be null.
+```
+
+- every run re-checks all the previous steps: a regression is visible at once;
+- the steps after the first red one are not run; `./poly check -v` shows full requests and responses;
+- when a new step turns green, `check` offers to commit your code: `social/01-profiles · step 2/8 countries ✓`.
+  That history is also your progress;
+- the reference data a step relies on is loaded through your API right before it (countries before the
+  countries step, and so on).
+
+Or keep `./poly watch` open in a terminal pane: it re-runs `check` when your service restarts or your code
+changes (`r` re-run, `c` commit, `q` quit). The lab is remembered by `./poly start`; to check another one,
+pass it: `./poly check social/02`.
+
+At the end: `./poly solve social/01` — the walkthrough and interview questions. Read it LAST.
+`./poly test social/01` runs all the contract tests at once, without steps.
+
+### Where to write code
+
+In **your own git repo inside `solutions/`** (the folder is in the polygon's `.gitignore`):
+
+```bash
+git clone git@github.com:<you>/my-sqlpolygon-solutions.git solutions   # or: mkdir solutions && git -C solutions init
+```
+
+The commits after green steps go there. One repo for everything is fine — say, a folder per theme and DB
+(`solutions/social-postgres/`). Another place: set `POLY_SOLUTION_DIR` in `.env`.
+
+### JetBrains
+
+Open the polygon root as the project: `solutions/` is picked up as a second git root. Ready-made run
+configurations are in `.run/` (the "sqlpolygon" folder in the Run menu): `poly check`, `poly check -v`, `poly watch`,
+`poly db up / shell / reset`. Paths in the errors (`tracks/.../11-languages.hurl:12`) are clickable.
 
 ## Themes
 
@@ -51,8 +99,10 @@ The plan and the open questions are in [BACKLOG.md](BACKLOG.md).
 ./poly doctor                check the environment
 ./poly uninstall             remove everything: containers, DB data, images (with confirmation)
 ./poly db up|down|status|url|shell|reset|logs
+./poly check [-v]            step by step: what is green, what is next, commit on a new green step
+./poly watch                 the same, re-run on service restart or code change
 ./poly labs                  list of labs
-./poly test <lab> [-v]       contract tests
+./poly test <lab> [-v]       all contract tests at once
 ./poly seed <lab>            only load the reference data
 ./poly solve <lab>           walkthrough
 ```
@@ -69,6 +119,7 @@ infra/db/*               configs: pg_stat_statements + auto_explain, slow log + 
 tools/seed.py            loads reference data through the lab's API (the schema is yours, the harness does not know it)
 tracks/<theme>/<lab>/
   README.md              the task
+  lab.yaml               steps: which tests and which reference data each one needs
   contract/openapi.yaml  the contract
   fixtures/              raw reference data + seed.json (which requests load it)
   tests/stageN/*.hurl    contract tests (black box over HTTP)

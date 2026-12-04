@@ -52,6 +52,12 @@ Database (one engine at a time):
   poly db reset                       drop and recreate the `polygon` database
   poly db logs [-f]                   server log (slow queries, plans, deadlocks)
 
+Working on a lab (the lab is remembered by `poly start`):
+  poly check [lab] [-v] [--no-commit] run the lab's steps in order, stop at the first red one,
+                                      offer to commit when a new step turns green
+  poly watch [lab]                    keep checking: re-run on service restart or code change
+                                      ([r] re-run, [c] commit, [q] quit)
+
 Labs:
   poly labs                           list labs
   poly seed <lab>                     load the reference data through YOUR API
@@ -145,9 +151,9 @@ cmd_db() {
       echo "url:    $(conn_url "$e")"
       echo "app:    $APP_URL"
       ;;
-    url)   conn_url "$(need_engine)" ;;
+    url)   { local e; e=$(need_engine) || exit 1; conn_url "$e"; } ;;
     shell)
-      local e c; e=$(need_engine); c=$(container_of "$e")
+      local e c; e=$(need_engine) || exit 1; c=$(container_of "$e")
       case "$e" in
         postgres) docker exec -it "$c" psql -U polygon -d polygon ;;
         mysql)    docker exec -it "$c" mysql -upolygon -ppolygon polygon ;;
@@ -155,7 +161,7 @@ cmd_db() {
       esac
       ;;
     reset)
-      local e c; e=$(need_engine); c=$(container_of "$e")
+      local e c; e=$(need_engine) || exit 1; c=$(container_of "$e")
       note "dropping and recreating database polygon in $e"
       case "$e" in
         postgres)
@@ -172,7 +178,7 @@ cmd_db() {
       ok "database polygon is empty"
       ;;
     logs)
-      local e; e=$(need_engine)
+      local e; e=$(need_engine) || exit 1
       if [ "$e" = mysql ]; then
         local c; c=$(container_of mysql)
         if [ "${1:-}" = "-f" ]; then docker exec "$c" tail -n 50 -f /var/lib/mysql/slow.log
@@ -240,14 +246,15 @@ cmd_labs() {
   done
 }
 
+# poly seed <lab> [file ...] — only the given fixture files, or all of seed.json
 cmd_seed() {
-  local lab; lab=$(resolve_lab "${1:-}")
+  local lab; lab=$(resolve_lab "${1:-}") || exit 1; shift || true
   require_docker; check_app
   local rel="${lab#"$ROOT/"}"
   # shellcheck disable=SC2046
   docker run --rm $(docker_net_args) \
     -v "$ROOT/tracks:/work/tracks:ro" -v "$ROOT/tools:/work/tools:ro" \
-    "$PY_IMAGE" python -I /work/tools/seed.py "/work/$rel" "$(container_app_url)"
+    "$PY_IMAGE" python -I /work/tools/seed.py "/work/$rel" "$(container_app_url)" "$@"
 }
 
 cmd_test() {
@@ -261,7 +268,7 @@ cmd_test() {
       *)         id="$1"; shift ;;
     esac
   done
-  local lab; lab=$(resolve_lab "$id")
+  local lab; lab=$(resolve_lab "$id") || exit 1
   local dir="$lab/tests/stage$stage"
   [ -d "$dir" ] || die "stage $stage has no tests ($dir)"
   require_docker; check_app
@@ -281,10 +288,32 @@ cmd_test() {
 }
 
 cmd_solve() {
-  local lab; lab=$(resolve_lab "${1:-}")
+  local lab; lab=$(resolve_lab "${1:-}") || exit 1
   [ -f "$lab/walkthrough.md" ] || die "this lab has no walkthrough yet"
   cat "$lab/walkthrough.md"
 }
+
+# every test file belongs to exactly one step, every seed file is in seed.json
+lint_steps() (
+  local lab="$1" name="${1#"$ROOT/"}" bad=0 t f all=""
+  load_steps "$lab"
+  for t in "${S_TESTS[@]}"; do all="$all $t"; done
+  for t in $(printf '%s\n' $all | sort -u); do
+    [ -f "$lab/tests/stage1/$t.hurl" ] || { warn "$name/lab.yaml: no tests/stage1/$t.hurl"; bad=1; }
+    [ "$(printf '%s\n' $all | grep -cx "$t")" -eq 1 ] || { warn "$name/lab.yaml: $t is in more than one step"; bad=1; }
+  done
+  for f in "$lab"/tests/stage1/*.hurl; do
+    t=$(basename "$f" .hurl)
+    printf '%s\n' $all | grep -qx "$t" || { warn "$name: $t.hurl is not in any step of lab.yaml"; bad=1; }
+  done
+  for t in "${S_SEED[@]}"; do
+    for f in $t; do
+      grep -q "\"file\": *\"$f\"" "$lab/fixtures/seed.json" 2>/dev/null \
+        || { warn "$name/lab.yaml: seed $f is not in fixtures/seed.json"; bad=1; }
+    done
+  done
+  return $bad
+)
 
 cmd_lint() {
   local errors=0 lab f
@@ -306,8 +335,240 @@ for step in json.loads((lab / "fixtures/seed.json").read_text()):
     json.loads(p.read_text())
 PY
     fi
+    if [ -f "$lab/lab.yaml" ]; then
+      lint_steps "$lab" || errors=$((errors+1))
+    else
+      warn "${lab#"$ROOT/"}: no lab.yaml — poly check will not work"; errors=$((errors+1))
+    fi
   done
   [ $errors -eq 0 ] && ok "lint: all clean" || die "lint: $errors problem(s)"
+}
+
+# ───────────────────────── steps: check / watch ─────────────────────────
+STATE_DIR="$ROOT/.poly"
+
+state_get() { [ -f "$STATE_DIR/state" ] && sed -n "s/^$1=//p" "$STATE_DIR/state" | tail -1; }
+state_set() {
+  mkdir -p "$STATE_DIR"
+  { [ -f "$STATE_DIR/state" ] && grep -v "^$1=" "$STATE_DIR/state"; echo "$1=$2"; } > "$STATE_DIR/state.tmp"
+  mv "$STATE_DIR/state.tmp" "$STATE_DIR/state"
+}
+
+# The lab from the argument, else the one `poly start` remembered.
+current_lab() {
+  local id="${1:-$(state_get lab)}"
+  [ -n "$id" ] || die "which lab? Run './poly start <lab>' once, or pass it: poly check social/01"
+  resolve_lab "$id"
+}
+
+# lab.yaml -> arrays S_ID S_TITLE S_GOAL S_TESTS S_SEED (flat format, see any lab.yaml)
+load_steps() {
+  local f="$1/lab.yaml" id title goal tests seed
+  [ -f "$f" ] || die "${1#"$ROOT/"} has no lab.yaml (steps); use: poly test"
+  S_ID=(); S_TITLE=(); S_GOAL=(); S_TESTS=(); S_SEED=()
+  while IFS=$'\x1f' read -r id title goal tests seed; do
+    S_ID+=("$id"); S_TITLE+=("$title"); S_GOAL+=("$goal"); S_TESTS+=("$tests"); S_SEED+=("$seed")
+  done < <(awk -v FS='\n' '
+    function flush() { if (id != "") printf "%s\x1f%s\x1f%s\x1f%s\x1f%s\n", id, title, goal, tests, seed }
+    /^  - id:/      { flush(); id=$0; sub(/^  - id: */, "", id); title=goal=tests=seed=""; next }
+    /^    title:/   { title=$0; sub(/^    title: */, "", title); next }
+    /^    goal:/    { goal=$0;  sub(/^    goal: */, "", goal); next }
+    /^    tests:/   { tests=$0; sub(/^    tests: */, "", tests); next }
+    /^    seed:/    { seed=$0;  sub(/^    seed: */, "", seed); next }
+    END { flush() }' "$f")
+  [ ${#S_ID[@]} -gt 0 ] || die "no steps in $f"
+}
+
+# The learner's solution repo: $POLY_SOLUTION_DIR (default solutions/), if it is its own git repo.
+solution_repo() {
+  local dir="${POLY_SOLUTION_DIR:-$ROOT/solutions}" top
+  [ -d "$dir" ] || return 1
+  top=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || return 1
+  [ "$top" = "$ROOT" ] && return 1     # solutions/ without its own repo resolves to the polygon
+  echo "$top"
+}
+
+# Highest step already committed for this lab ("<lab> · step N/M ..." in the solution repo log).
+committed_step() {
+  local repo="$1" lab_id="$2"
+  git -C "$repo" log --format=%s 2>/dev/null \
+    | awk -v p="$lab_id · step " 'index($0, p) == 1 { s = substr($0, length(p) + 1); split(s, a, "/"); if (a[1] + 0 > m) m = a[1] + 0 } END { print m + 0 }'
+}
+
+app_up() {
+  local port; port=$(echo "$APP_URL" | sed -E 's#^[a-z]+://[^:/]+:?([0-9]*).*#\1#')
+  port_busy "${port:-80}"
+}
+
+# Run the hurl files of one step; output goes to $2. Returns hurl's exit code.
+run_step() {
+  local lab="$1" out="$2" run="$3"; shift 3
+  local files=() t
+  for t in $S_TESTS_CUR; do
+    [ -f "$lab/tests/stage1/$t.hurl" ] || { echo "lab.yaml: no tests/stage1/$t.hurl" > "$out"; return 2; }
+    files+=("/work/${lab#"$ROOT/"}/tests/stage1/$t.hurl")
+  done
+  # shellcheck disable=SC2046
+  docker run --rm $(docker_net_args) -v "$ROOT/tracks:/work/tracks:ro" "$HURL_IMAGE" \
+    --test --jobs 1 --max-time "${POLY_REQUEST_TIMEOUT:-10}" "$@" \
+    --variable "host=$(container_app_url)" --variable "run=$run" "${files[@]}" > "$out" 2>&1
+}
+
+do_commit() {
+  local repo="$1" msg="$2"
+  git -C "$repo" add -A
+  if git -C "$repo" diff --cached --quiet; then
+    git -C "$repo" commit -q --allow-empty -m "$msg" && ok "nothing changed in the code; recorded the step: $msg"
+  else
+    git -C "$repo" commit -q -m "$msg" && ok "committed to ${repo#"$ROOT/"}: $msg"
+  fi
+}
+
+# poly check [lab] [-v] [--no-commit]
+cmd_check() {
+  local id="" verbose=0 commit=ask
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -v)          verbose=1 ;;
+      --no-commit) commit=no ;;
+      --yes|-y)    commit=yes ;;
+      -*)          die "usage: poly check [lab] [-v] [--no-commit] [--yes]" ;;
+      *)           id="$1" ;;
+    esac
+    shift
+  done
+  local lab; lab=$(current_lab "$id") || exit 1
+  local lab_id="${lab#"$ROOT/tracks/"}" title n i
+  load_steps "$lab"; n=${#S_ID[@]}
+  title=$(sed -n 's/^title: *//p' "$lab/lab.yaml" | head -1)
+  require_docker
+
+  local engine; engine=$(running_engine)
+  printf '\033[1m%s\033[0m %s · db %s · service %s\n\n' "$lab_id" "$title" "${engine:-not running}" "$APP_URL"
+
+  local tmp; tmp=$(mktemp -d)
+  local run; run=$(printf '%x' "$(date +%s)" | tail -c 7)
+  local passed=0 failed_out="" extra=() reqs status=0
+  [ $verbose -eq 1 ] && extra=(--error-format long --very-verbose) || extra=(--error-format short)
+
+  for ((i = 0; i < n; i++)); do
+    local label; label=$(printf '%d %-10s %-26s' $((i + 1)) "${S_ID[$i]}" "${S_TITLE[$i]}")
+    if [ $status -ne 0 ]; then printf '  \033[2m· %s\033[0m\n' "$label"; continue; fi
+
+    if [ -z "$engine" ]; then
+      status=1; failed_out="no DB is running. Start it: ./poly db up ${DEFAULT_DB}"
+    elif ! app_up; then
+      status=1; failed_out="nothing listens on $APP_URL. Start your service (GET /health → 200)."
+    elif [ -n "${S_SEED[$i]}" ]; then
+      # shellcheck disable=SC2086
+      ( cmd_seed "$lab_id" ${S_SEED[$i]} ) > "$tmp/seed" 2>&1 \
+        || { status=1; failed_out="loading fixtures/{${S_SEED[$i]// /,}} through your API failed:
+$(grep -m 3 '✗' "$tmp/seed")
+$(grep -c '✗' "$tmp/seed") request(s) failed; the tests of this step rely on this data.
+$(grep -v '✗' "$tmp/seed" | grep -v '^seed: ' | head -5)"; }
+    fi
+    if [ $status -eq 0 ]; then
+      S_TESTS_CUR="${S_TESTS[$i]}"
+      if run_step "$lab" "$tmp/out" "$run" "${extra[@]}"; then
+        reqs=$(sed -n 's/^Executed requests: *\([0-9]*\).*/\1/p' "$tmp/out")
+        printf '  \033[32m✓\033[0m %s \033[2m%s req\033[0m\n' "$label" "${reqs:-?}"
+        passed=$((i + 1)); continue
+      fi
+      status=1
+      # keep the error, drop the summary; container paths -> repo paths (clickable in the IDE)
+      failed_out=$(sed -e '/^Failure \/work\//,$d' -e "s#/work/tracks/#tracks/#g" "$tmp/out")
+    fi
+    printf '  \033[31m✗\033[0m %s \033[33m← you are here\033[0m\n' "$label"
+  done
+  echo
+  rm -rf "$tmp"
+  mkdir -p "$STATE_DIR"; echo "$lab_id $passed $n" > "$STATE_DIR/last-check"
+
+  if [ $status -ne 0 ]; then
+    while [[ "$failed_out" == *$'\n' ]]; do failed_out="${failed_out%$'\n'}"; done
+    printf '%s\n\n' "$failed_out"
+    local k=$passed
+    printf 'Step %d \033[1m%s\033[0m: %s\n' $((k + 1)) "${S_TITLE[$k]}" "${S_GOAL[$k]}"
+    [ $verbose -eq 0 ] && printf '\033[2m./poly check -v   full requests and responses\033[0m\n'
+  fi
+
+  # offer a commit when a new step turned green
+  local repo done_before
+  if [ $passed -gt 0 ] && repo=$(solution_repo); then
+    done_before=$(committed_step "$repo" "$lab_id")
+    if [ "$passed" -gt "$done_before" ]; then
+      local msg; msg="$lab_id · step $passed/$n ${S_ID[$((passed - 1))]} ✓"
+      case "$commit" in
+        yes) do_commit "$repo" "$msg" ;;
+        ask)
+          if [ -t 0 ]; then
+            printf '\033[32mStep %d passed.\033[0m Commit "%s"? [Y/n] ' "$passed" "$msg"
+            local ans; read -r ans
+            case "$ans" in ""|y|Y|yes|д|Д|да) do_commit "$repo" "$msg" ;; *) echo "not committed" ;; esac
+          fi ;;
+      esac
+    fi
+  elif [ $passed -gt 0 ] && [ "$commit" != no ]; then
+    printf '\033[2mno git repo in solutions/ — steps are not committed (README: "Where to write code")\033[0m\n'
+  fi
+
+  [ $status -eq 0 ] || return 1
+  ok "all $n steps are green: stage 1 of $lab_id is done. Walkthrough: ./poly solve $lab_id"
+}
+
+# poly watch [lab] — re-run check when the service restarts or the code changes
+cmd_watch() {
+  local id="${1:-}"
+  local lab; lab=$(current_lab "$id") || exit 1
+  local dir="${POLY_SOLUTION_DIR:-$ROOT/solutions}"
+  mkdir -p "$STATE_DIR"
+  local marker="$STATE_DIR/watch-marker" was_up=0 dirty=1 key last=0
+
+  changed_files() {
+    [ -d "$dir" ] || return 1
+    find "$dir" \( -name .git -o -name node_modules -o -name target -o -name build -o -name dist \
+                   -o -name .idea -o -name __pycache__ -o -name vendor -o -name .venv \) -prune \
+                -o -type f -newer "$marker" -print 2>/dev/null | head -1 | grep -q .
+  }
+  run_now() {
+    clear
+    touch "$marker"
+    cmd_check "$id" --no-commit
+    printf '\n\033[2m%s · watching %s and %s · [r] re-run  [c] commit  [q] quit\033[0m\n' \
+      "$(date +%H:%M:%S)" "${dir#"$ROOT/"}/" "$APP_URL"
+  }
+  trap 'echo; exit 0' INT
+  while true; do
+    if app_up; then
+      [ $was_up -eq 0 ] && { dirty=1; sleep 1; }   # the service (re)started: give it a second
+      was_up=1
+    else
+      if [ $was_up -eq 1 ] || [ $last -eq 0 ]; then
+        was_up=0; last=1; run_now; dirty=0
+      fi
+    fi
+    if [ $was_up -eq 1 ] && changed_files; then dirty=1; sleep 1; fi
+    if [ $dirty -eq 1 ] && [ $was_up -eq 1 ]; then run_now; dirty=0; last=1; fi
+    key=""
+    if [ -t 0 ]; then read -rsn1 -t 1 key || true; else sleep 1; fi
+    case "$key" in
+      q|Q) echo; return 0 ;;
+      r|R) dirty=1 ;;
+      c|C)
+        local repo lab_id passed n
+        read -r lab_id passed n < "$STATE_DIR/last-check" 2>/dev/null || passed=0
+        if [ "${passed:-0}" -eq 0 ]; then warn "no green step to commit yet"
+        elif ! repo=$(solution_repo); then warn "no git repo in ${dir#"$ROOT/"}/"
+        elif [ "$(committed_step "$repo" "$lab_id")" -ge "$passed" ]; then
+          git -C "$repo" add -A
+          if git -C "$repo" diff --cached --quiet; then warn "step $passed is already committed, nothing new"
+          else git -C "$repo" commit -q -m "$lab_id · wip" && ok "committed: $lab_id · wip"; fi
+        else
+          load_steps "$lab"
+          do_commit "$repo" "$lab_id · step $passed/$n ${S_ID[$((passed - 1))]} ✓"
+        fi ;;
+    esac
+  done
 }
 
 # ───────────────────────── getting started ─────────────────────────
@@ -442,11 +703,12 @@ cmd_start() {
     shift
   done
   engine="${engine:-$DEFAULT_DB}"
-  local lab; lab=$(resolve_lab "$id")
+  local lab; lab=$(resolve_lab "$id") || exit 1
   local rel="${lab#"$ROOT/"}" title
   title=$(grep -m1 '^# ' "$lab/README.md" | sed 's/^# //')
   cmd_db up "$engine" || exit 1
   local lab_id="${rel#tracks/}"
+  state_set lab "$lab_id"
   cat <<EOF
 
 $(printf '\033[1m%s\033[0m' "$title")  ($lab_id, DB: $engine)
@@ -458,7 +720,8 @@ $(printf '\033[1m%s\033[0m' "$title")  ($lab_id, DB: $engine)
   Your service should answer at: $APP_URL  (GET /health → 200)
 
   Next:
-    ./poly test $lab_id        contract tests (reference data is loaded through your API)
+    ./poly check                     check your progress step by step (or keep ./poly watch open)
+    ./poly test $lab_id        all contract tests at once
     ./poly db shell                  console of the DB
     ./poly db reset                  start over with an empty DB
     ./poly solve $lab_id       walkthrough — LAST
@@ -475,6 +738,8 @@ case "${1:-help}" in
   labs)  cmd_labs ;;
   seed)  shift; cmd_seed "$@" ;;
   test)  shift; cmd_test "$@" ;;
+  check) shift; cmd_check "$@" ;;
+  watch) shift; cmd_watch "$@" ;;
   solve) shift; cmd_solve "$@" ;;
   lint)  cmd_lint ;;
   help|-h|--help) usage ;;

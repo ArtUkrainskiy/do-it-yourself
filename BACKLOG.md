@@ -87,7 +87,9 @@
 ## Инфраструктура (harness)
 
 - [~] Структура репозитория (`bin/`, `infra/`, `tools/`, `tracks/<тема>/<лаба>/`). Шаблон `_template/` — после ревью лабы 01.
-- [~] Раннер `./poly`: `db up|down|status|url|shell|reset|logs`, `labs`, `seed`, `test`, `solve`, `lint` — готово.
+- [~] Раннер `./poly`: `db up|down|status|url|shell|reset|logs`, `labs`, `seed`, `test`, `check`, `watch`, `solve`, `lint` — готово.
+- [x] Пошаговый режим: `lab.yaml` (шаги, тесты, справочники для шага), `check` с коммитом в репо решения, `watch`, конфигурации запуска JetBrains в `.run/`.
+- [?] Jupyter: ноутбук для этапа 2 (EXPLAIN, pg_stat_statements, графики) — обсудить.
       Осталось: `load`, `report`, `verify`.
 - [x] Docker Compose: PG 17.6 / MySQL 8.4.6 / Mongo 8.0.13 (replica set), одинаковые лимиты, по одному движку за раз.
 - [x] Формат контракта: OpenAPI 3.1, единый формат ошибок.

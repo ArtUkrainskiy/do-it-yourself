@@ -2,3 +2,4 @@ solutions/
 .env
 *.local
 .idea/
+.poly/

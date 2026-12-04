@@ -32,7 +32,7 @@ may get in the way three labs later. That is the point.
 ./poly db up postgres            # or mysql / mongo — your choice
 ./poly db url                    # connection string for your service
 # ... design the schema, write the service on :8080 (any language) ...
-./poly test social/01            # load reference data through your API + run contract tests
+./poly check                     # step by step: what is green, what is next (or keep ./poly watch open)
 ./poly solve social/01           # walkthrough and interview questions — LAST
 ```
 
