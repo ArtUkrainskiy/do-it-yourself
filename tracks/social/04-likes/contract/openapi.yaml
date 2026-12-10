@@ -1,0 +1,326 @@
+openapi: 3.1.0
+info:
+  title: Kadr API — lab 04 (likes and comments)
+  version: 1.0.0
+  description: |
+    Likes, comments with replies, the counters on every post, and the posts that are hot right now.
+
+    **The contracts of labs 01–03 still apply**; this file adds endpoints and fields. `X-Viewer` and
+    visibility are as in lab 03: you can like, comment on and read the comments of a post only while it is
+    visible to you; otherwise → 404.
+
+    ## Counters on a post (**changed**: every post in every response of labs 02–04)
+
+    - `like_count` — likes from users that are not deleted;
+    - `comment_count` — comments (top-level and replies) that are not deleted, from users that are not deleted;
+    - `liked_by_me` — the viewer has liked the post; `false` for an anonymous request.
+
+    Counters ignore blocks and privacy (as in lab 03) and are the same for every viewer. They must always
+    match the lists: `like_count` = the number of likers in `GET /posts/{id}/likes` seen by an anonymous viewer
+    of a public post; the same for comments. A response to a write already shows the new counters.
+
+    ## Comments and replies
+
+    A comment is **top-level** or a **reply**. A reply may answer any comment of the post, but it always belongs to
+    the **thread** of a top-level comment: a reply to a reply goes to the same thread, and `reply_to` names the
+    author of the comment it answers. Threads are one level deep, as in most apps.
+
+    - Top-level comments: oldest first. Replies in a thread: oldest first. Both with a cursor; ties by `id`
+      in a fixed order of your choice.
+    - A comment is **gone** if it was deleted or its author is deleted. Gone comments are not counted; a deleted
+      user's comments come back when the user is restored.
+    - A gone reply is not listed. A gone top-level comment is listed as a **placeholder** (`deleted: true`,
+      `text: null`, `author: null`) while its `reply_count` > 0, so the thread keeps its place; otherwise it is
+      not listed.
+    - For a viewer, comments by users hidden from them (lab 03) are treated as gone; counters ignore that.
+    - `reply_to` is the current username of the author of the answered comment, `null` if that user is deleted.
+
+    ## Concurrency
+
+    Likes and comments arrive at the same time from many users, and the same user taps twice. No request may
+    fail because of that (no 500, no lost or doubled like), and the counters must end up exact. The last step
+    sends such requests in parallel.
+
+    ## Errors
+
+    As in lab 03: `unauthorized` → 401, `forbidden` → 403, `not_found` → 404, `validation` → 422.
+
+servers:
+  - url: http://localhost:8080
+
+tags:
+  - name: likes
+  - name: comments
+  - name: hot
+
+paths:
+  /posts/{id}/likes:
+    parameters:
+      - $ref: "#/components/parameters/PostId"
+    post:
+      tags: [likes]
+      summary: Like the post (viewer required). Idempotent.
+      description: "201 — liked now; 200 — was already liked. The body is the post with its counters."
+      parameters:
+        - $ref: "#/components/parameters/Viewer"
+      responses:
+        "201": { $ref: "#/components/responses/Post" }
+        "200": { $ref: "#/components/responses/Post" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [likes]
+      summary: Remove the viewer's like (viewer required). Idempotent — 200 even if there was no like.
+      parameters:
+        - $ref: "#/components/parameters/Viewer"
+      responses:
+        "200": { $ref: "#/components/responses/Post" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    get:
+      tags: [likes]
+      summary: Who liked the post, newest like first.
+      description: |
+        Deleted users and users hidden from the viewer are not listed. Sorted by `liked_at` desc, then username
+        desc (case-insensitive); cursor pagination as in the lists of lab 03.
+      parameters:
+        - $ref: "#/components/parameters/ViewerOptional"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [username, display_name, liked_at]
+                      properties:
+                        username: { type: string }
+                        display_name: { type: string }
+                        liked_at: { type: string, format: date-time }
+                  next_cursor: { type: [string, "null"] }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+
+  /posts/{id}/comments:
+    parameters:
+      - $ref: "#/components/parameters/PostId"
+    post:
+      tags: [comments]
+      summary: Comment on the post or reply to a comment (viewer required).
+      description: |
+        - `text` — 1–1000 code points, not only whitespace.
+        - `reply_to_id` — optional: the comment being answered. It must belong to this post and not be gone for
+          the viewer (a placeholder cannot be answered), else 422 `fields.reply_to_id`.
+        The response is the new comment.
+      parameters:
+        - $ref: "#/components/parameters/Viewer"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text: { type: string }
+                reply_to_id: { type: [string, "null"] }
+      responses:
+        "201": { $ref: "#/components/responses/Comment" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+    get:
+      tags: [comments]
+      summary: Top-level comments, oldest first, each with its `reply_count`.
+      parameters:
+        - $ref: "#/components/parameters/ViewerOptional"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200": { $ref: "#/components/responses/CommentPage" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+
+  /comments/{id}/replies:
+    parameters:
+      - $ref: "#/components/parameters/CommentId"
+      - $ref: "#/components/parameters/ViewerOptional"
+      - $ref: "#/components/parameters/Limit"
+      - $ref: "#/components/parameters/Cursor"
+    get:
+      tags: [comments]
+      summary: The replies of a thread, oldest first. `id` is a top-level comment (a placeholder too).
+      description: Not a top-level comment, a hidden one, or a post the viewer may not see → 404.
+      responses:
+        "200": { $ref: "#/components/responses/CommentPage" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+
+  /comments/{id}:
+    parameters:
+      - $ref: "#/components/parameters/CommentId"
+      - $ref: "#/components/parameters/Viewer"
+    delete:
+      tags: [comments]
+      summary: Delete a comment — by its author or by the author of the post (viewer required).
+      description: Anyone else → 403. An unknown comment, or one that is gone for the viewer → 404.
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /posts/hot:
+    get:
+      tags: [hot]
+      summary: Posts with the most likes **given** in a period.
+      description: |
+        Counts likes with `liked_at` in `[from, to)` from users that are not deleted, over posts visible to the
+        viewer; posts with no such likes are not listed. Sorted by that count desc, then `created_at` desc, then
+        `id` in a fixed order. The top `limit`, no pagination.
+      parameters:
+        - $ref: "#/components/parameters/ViewerOptional"
+        - name: from
+          in: query
+          required: true
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          required: true
+          description: "`from < to`, at most 31 days apart."
+          schema: { type: string, format: date-time }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [post, likes]
+                      properties:
+                        post: { $ref: "#/components/schemas/PostCounters" }
+                        likes: { type: integer, description: likes given in the period }
+        "422": { $ref: "#/components/responses/Error" }
+
+components:
+  parameters:
+    PostId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+    CommentId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+    Viewer:
+      name: X-Viewer
+      in: header
+      required: true
+      schema: { type: string }
+    ViewerOptional:
+      name: X-Viewer
+      in: header
+      required: false
+      schema: { type: string }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+    Cursor:
+      name: cursor
+      in: query
+      description: "`next_cursor` from the previous page; opaque. A broken cursor → 422."
+      schema: { type: string }
+
+  schemas:
+    PostCounters:
+      description: The lab 02 Post with three more fields.
+      type: object
+      required: [id, like_count, comment_count, liked_by_me]
+      properties:
+        id: { type: string }
+        like_count: { type: integer }
+        comment_count: { type: integer }
+        liked_by_me: { type: boolean }
+    Comment:
+      type: object
+      required: [id, post_id, thread_id, author, text, reply_to, created_at, deleted]
+      properties:
+        id: { type: string }
+        post_id: { type: string }
+        thread_id: { type: [string, "null"], description: "the top-level comment of the thread; null for a top-level comment" }
+        author:
+          type: [object, "null"]
+          required: [username, display_name]
+          properties:
+            username: { type: string }
+            display_name: { type: string }
+        text: { type: [string, "null"] }
+        reply_to:
+          type: [object, "null"]
+          description: for a reply — the author of the comment it answers (null if that comment is gone)
+          required: [username]
+          properties:
+            username: { type: string }
+        created_at: { type: string, format: date-time }
+        deleted: { type: boolean }
+        reply_count:
+          type: integer
+          description: top-level comments only — replies visible under the same rules as `comment_count`
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            fields: { type: object, additionalProperties: { type: string } }
+
+  responses:
+    Post:
+      description: The post, with its counters
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/PostCounters" }
+    Comment:
+      description: A comment
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Comment" }
+    CommentPage:
+      description: A page of comments
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [items, next_cursor]
+            properties:
+              items: { type: array, items: { $ref: "#/components/schemas/Comment" } }
+              next_cursor: { type: [string, "null"] }
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }

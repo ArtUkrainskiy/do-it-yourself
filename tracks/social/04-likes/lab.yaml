@@ -1,0 +1,28 @@
+# Steps of the lab: `./poly check` walks them in order and stops at the first red one.
+# Format: see tracks/social/01-profiles/lab.yaml. Files in [brackets] run at the same time (a race).
+title: Likes and comments
+steps:
+  - id: likes
+    title: Like and unlike
+    goal: Idempotent like and unlike; like_count, comment_count and liked_by_me on every post in every response.
+    tests: 10-likes
+  - id: likers
+    title: Who liked
+    goal: Likers newest first with a cursor; deleted users are not listed or counted, hidden ones are not listed.
+    tests: 11-likers
+  - id: comments
+    title: Comments and replies
+    goal: Top-level comments and one-level threads, reply_to, reply_count, cursors, validation.
+    tests: 12-comments
+  - id: delete
+    title: Deleting comments
+    goal: The comment's or the post's author deletes; a thread with replies leaves a placeholder; deleted users' comments.
+    tests: 13-delete-comments
+  - id: race
+    title: Everyone at once
+    goal: Likes, double taps and comments in parallel — no errors, exact counters that match the lists.
+    tests: 14-race-setup [race/*] 14-race-check
+  - id: hot
+    title: Hot posts
+    goal: Posts with the most likes given in a period, over the posts the viewer may see.
+    tests: 15-hot

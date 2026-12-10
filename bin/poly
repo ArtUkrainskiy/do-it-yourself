@@ -281,11 +281,24 @@ cmd_test() {
   require_docker; check_app
   [ $seed -eq 1 ] && { cmd_seed "$id" || die "seed failed — tests would be meaningless"; }
 
+  # short run id: test data from different runs does not collide
+  local run; run=$(printf '%x' "$(date +%s)" | tail -c 7)
+  if [ "$stage" = 1 ] && [ -f "$lab/lab.yaml" ]; then
+    # steps may contain parallel groups: run them in the order of lab.yaml
+    load_steps "$lab"
+    local i out rc=0; out=$(mktemp)
+    note "stage 1: ${#S_ID[@]} steps, app $APP_URL, run=$run"
+    for ((i = 0; i < ${#S_ID[@]}; i++)); do
+      S_TESTS_CUR="${S_TESTS[$i]}"
+      run_step "$lab" "$out" "$run" --color --error-format long "${verbose[@]}" || rc=$?
+      sed -e "s#/work/tracks/#tracks/#g" "$out"
+      [ $rc -eq 0 ] || break
+    done
+    rm -f "$out"; return $rc
+  fi
   local files=() f
   for f in "$dir"/*.hurl; do files+=("/work/${f#"$ROOT/"}"); done
   [ ${#files[@]} -gt 0 ] || die "no .hurl files in $dir"
-  # short run id: test data from different runs does not collide
-  local run; run=$(printf '%x' "$(date +%s)" | tail -c 7)
   note "stage $stage: ${#files[@]} files, app $APP_URL, run=$run"
   # shellcheck disable=SC2046
   docker run --rm $(docker_net_args) -v "$ROOT/tracks:/work/tracks:ro" "$HURL_IMAGE" \
@@ -304,15 +317,20 @@ cmd_solve() {
 lint_steps() (
   local lab="$1" name="${1#"$ROOT/"}" bad=0 t f all=""
   load_steps "$lab"
-  for t in "${S_TESTS[@]}"; do all="$all $t"; done
+  local kind names
+  for t in "${S_TESTS[@]}"; do
+    while read -r kind names; do
+      if [ "$kind" = missing ]; then warn "$name/lab.yaml: no tests/stage1/$names.hurl"; bad=1
+      else all="$all $names"; fi
+    done < <(step_groups "$lab" "$t")
+  done
   for t in $(printf '%s\n' $all | sort -u); do
-    [ -f "$lab/tests/stage1/$t.hurl" ] || { warn "$name/lab.yaml: no tests/stage1/$t.hurl"; bad=1; }
     [ "$(printf '%s\n' $all | grep -cx "$t")" -eq 1 ] || { warn "$name/lab.yaml: $t is in more than one step"; bad=1; }
   done
-  for f in "$lab"/tests/stage1/*.hurl; do
-    t=$(basename "$f" .hurl)
+  while read -r f; do
+    t="${f#"$lab/tests/stage1/"}"; t="${t%.hurl}"
     printf '%s\n' $all | grep -qx "$t" || { warn "$name: $t.hurl is not in any step of lab.yaml"; bad=1; }
-  done
+  done < <(find "$lab/tests/stage1" -name '*.hurl' | sort)
   for t in "${S_SEED[@]}"; do
     for f in $t; do
       grep -q "\"file\": *\"$f\"" "$lab/fixtures/seed.json" 2>/dev/null \
@@ -407,18 +425,56 @@ app_up() {
   port_busy "${port:-80}"
 }
 
-# Run the hurl files of one step; output goes to $2. Returns hurl's exit code.
+# The `tests` of a step as groups, one per line: "seq <files>" run one after another, "par <files>" run at
+# the same time (a race). In lab.yaml a parallel group is in brackets and may use globs:
+#   tests: 14-race-setup [race/like-*] 14-race-check
+# Files are paths under tests/stage1 without .hurl. A missing file is printed as "missing <name>".
+step_groups() {
+  local dir="$1/tests/stage1" spec="$2" tok f seq="" par=0 pfiles=""
+  spec="${spec//[/ [ }"; spec="${spec//]/ ] }"
+  for tok in $spec; do
+    case "$tok" in
+      "[") [ -n "$seq" ] && echo "seq$seq"; seq=""; par=1; pfiles="" ;;
+      "]") echo "par$pfiles"; par=0 ;;
+      *)
+        if [ $par -eq 1 ]; then
+          for f in "$dir"/$tok.hurl; do
+            [ -f "$f" ] || { echo "missing $tok"; continue; }
+            f="${f#"$dir/"}"; pfiles="$pfiles ${f%.hurl}"
+          done
+        else
+          [ -f "$dir/$tok.hurl" ] || echo "missing $tok"
+          seq="$seq $tok"
+        fi ;;
+    esac
+  done
+  [ -n "$seq" ] && echo "seq$seq"
+  return 0
+}
+
+# Run the hurl files of one step, group by group; output goes to $2, ending with the total
+# "Executed requests: N". Returns non-zero at the first failing group.
 run_step() {
   local lab="$1" out="$2" run="$3"; shift 3
-  local files=() t
-  for t in $S_TESTS_CUR; do
-    [ -f "$lab/tests/stage1/$t.hurl" ] || { echo "lab.yaml: no tests/stage1/$t.hurl" > "$out"; return 2; }
-    files+=("/work/${lab#"$ROOT/"}/tests/stage1/$t.hurl")
-  done
-  # shellcheck disable=SC2046
-  docker run --rm $(docker_net_args) -v "$ROOT/tracks:/work/tracks:ro" "$HURL_IMAGE" \
-    --test --jobs 1 --max-time "${POLY_REQUEST_TIMEOUT:-10}" "$@" \
-    --variable "host=$(container_app_url)" --variable "run=$run" "${files[@]}" > "$out" 2>&1
+  local kind names t files total=0 n rc=0 mode
+  : > "$out"
+  while read -r kind names; do
+    [ "$kind" = missing ] && { echo "lab.yaml: no tests/stage1/$names.hurl" > "$out"; return 2; }
+    files=()
+    for t in $names; do files+=("/work/${lab#"$ROOT/"}/tests/stage1/$t.hurl"); done
+    if [ "$kind" = par ]; then mode=(--parallel --jobs "${POLY_RACE_JOBS:-16}"); else mode=(--jobs 1); fi
+    # shellcheck disable=SC2046
+    docker run --rm $(docker_net_args) -v "$ROOT/tracks:/work/tracks:ro" "$HURL_IMAGE" \
+      --test "${mode[@]}" --max-time "${POLY_REQUEST_TIMEOUT:-10}" "$@" \
+      --variable "host=$(container_app_url)" --variable "run=$run" "${files[@]}" > "$out.part" 2>&1 || rc=$?
+    n=$(sed -n 's/^Executed requests: *\([0-9]*\).*/\1/p' "$out.part" | head -1)
+    total=$((total + ${n:-0}))
+    sed '/^Executed requests:/d' "$out.part" >> "$out"
+    [ $rc -eq 0 ] || break
+  done < <(step_groups "$lab" "$S_TESTS_CUR")
+  rm -f "$out.part"
+  echo "Executed requests: $total" >> "$out"
+  return $rc
 }
 
 do_commit() {
