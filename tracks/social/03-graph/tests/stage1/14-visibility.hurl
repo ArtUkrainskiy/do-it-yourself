@@ -364,6 +364,15 @@ jsonpath "$.post_count" == 1
 jsonpath "$.last_post_at" == "2024-06-01T10:00:00.000Z"
 
 # a tag only private authors use does not exist, even for their followers
+# related tags too: q2 (private) shares TAG and TAG2, q1 (private) TAG and TAG3; only p1 counts
+GET {{host}}/hashtags/v{{run}}/related
+X-Viewer: v{{run}}_fol
+HTTP 200
+[Asserts]
+jsonpath "$.items" count == 1
+jsonpath "$.items[0].tag" == "w{{run}}"
+jsonpath "$.items[0].posts" == 1
+
 GET {{host}}/hashtags/x{{run}}
 X-Viewer: v{{run}}_fol
 HTTP 404

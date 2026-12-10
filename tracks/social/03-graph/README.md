@@ -52,6 +52,7 @@ and 02 and changes a few of their rules: keep building the same service, on the 
 | 4 | blocks | blocks in both directions, what they remove, what unblocking does not restore |
 | 5 | visibility | every post endpoint of lab 02 depends on the viewer |
 | 6 | discovery | suggestions by mutual follows; "followed by people you follow" |
+| 7 | known | the full list of followers you know, with a cursor |
 
 The tests create their own users and posts. The lab 01 and lab 02 tests must stay green: run
 `./poly check social/01` and `./poly check social/02` after step 5.
@@ -60,7 +61,7 @@ The tests create their own users and posts. The lab 01 and lab 02 tests must sta
 
 | Stage | What is checked | Status |
 |---|---|---|
-| 1 — Correctness | the contract (~280 requests, 6 steps) | ready: `./poly check` |
+| 1 — Correctness | the contract (~320 requests, 7 steps) | ready: `./poly check` |
 | 2 — Volume | celebrities with millions of followers, people following thousands; feeds and suggestions under that skew | planned |
 
 ## Useful commands

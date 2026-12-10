@@ -237,6 +237,40 @@ paths:
         "200": { $ref: "#/components/responses/PostPage" }
         "422": { $ref: "#/components/responses/Validation" }
 
+  /hashtags/{tag}/related:
+    parameters:
+      - $ref: "#/components/parameters/Tag"
+    get:
+      tags: [hashtags]
+      summary: Related hashtags — the tags that appear together with this one.
+      description: |
+        For every other tag: `posts` — how many visible posts have **both** tags. Only tags with `posts >= 1`.
+        Sorted by `posts` desc, then `tag` asc; the top `limit`, no pagination.
+        404 if no visible post has `tag` (as `GET /hashtags/{tag}`).
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [tag, posts]
+                      properties:
+                        tag: { type: string }
+                        posts: { type: integer }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/Validation" }
+
   /hashtag-digest:
     get:
       tags: [hashtags]

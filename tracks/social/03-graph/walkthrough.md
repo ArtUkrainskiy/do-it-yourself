@@ -151,6 +151,11 @@ GROUP BY c.id, c.username ORDER BY mutual DESC, lower(c.username) LIMIT 10
   or cap the fan-out.
 - "Followed by people you follow" is the same join with the candidate fixed: the intersection of "whom I
   follow" and "who follows them". Start from the smaller side.
+- **Followers you know**, the full list behind that line, adds pagination to the intersection. Drive it from the
+  target's followers in `followed_at` order (the cursor's order) and check each against "I follow them" with the
+  primary key `(follower_id, target_id)`: the DB reads followers until the page is full. Driving it from "whom I
+  follow" reads fewer rows when I follow few people, but then the rows come in the wrong order and all of them
+  must be sorted. Which side is smaller is the whole question — and it changes per pair of users.
 - A graph database would make the query shorter to write; it does not make 150,000 rows disappear.
 - **Mongo**: `$lookup` from the viewer's follows into follows again, `$group` by target; or two queries and
   counting in the app. Both read the same middle.
@@ -177,3 +182,5 @@ GROUP BY c.id, c.username ORDER BY mutual DESC, lower(c.username) LIMIT 10
 7. Friends-of-friends suggestions: write the query. Why is it slow at scale, and what do real products do instead?
 8. An account with 100,000 pending requests goes public. What does your implementation do, and how long does
    it hold locks?
+9. "Followers you know" with a cursor: which side of the intersection do you start from, and when does that
+   choice flip?

@@ -49,7 +49,7 @@ info:
       is neither the author nor a follower; otherwise 200 over the posts visible to V (none, if V has blocked the author).
     - Hashtag feed, search, the digest's `posts`: only visible posts.
     - **Hashtags themselves** — `post_count`, `last_post_at`, whether a tag exists (`/hashtags/{tag}` → 404),
-      autocomplete, the digest's `post_count` — use only posts of **public**, non-deleted authors. They are the same
+      autocomplete, related tags, the digest's `post_count` — use only posts of **public**, non-deleted authors. They are the same
       for every viewer.
     - People search (`GET /users`) ignores blocks and privacy in this lab.
 
@@ -172,6 +172,24 @@ paths:
       summary: Whom `username` follows. Same rules as the followers list.
       responses:
         "200": { $ref: "#/components/responses/UserPage" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /users/{username}/known-followers:
+    parameters:
+      - $ref: "#/components/parameters/Username"
+      - $ref: "#/components/parameters/Viewer"
+      - $ref: "#/components/parameters/Limit"
+      - $ref: "#/components/parameters/Cursor"
+    get:
+      tags: [discovery]
+      summary: Followers of `username` whom the viewer follows — the full list behind "Followed by anna, bob and 12 others".
+      description: |
+        Viewer required. Only `following` relations on both sides. Access, order (`followed_at` of their follow to
+        `username`), cursor and exclusions are those of the followers list.
+      responses:
+        "200": { $ref: "#/components/responses/UserPage" }
+        "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/NotFound" }
 

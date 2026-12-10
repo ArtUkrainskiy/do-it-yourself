@@ -51,6 +51,7 @@ index or a query technique that is worth knowing for an interview.
 | 4 | search | tags AND/ANY, substring, country, media kind, time range |
 | 5 | stats | posts by week with empty weeks, top hashtags, the longest streak of days |
 | 6 | digest | the latest N posts for each of several tags in one request |
+| 7 | related | tags that appear together with a tag, by the number of shared posts |
 
 Before step 1 the runner loads the countries from lab 01 through your API. The tests create their own users
 through `POST /users`.
@@ -59,7 +60,7 @@ through `POST /users`.
 
 | Stage | What is checked | Status |
 |---|---|---|
-| 1 — Correctness | the contract (~210 requests, 6 steps) | ready: `./poly check` |
+| 1 — Correctness | the contract (~230 requests, 7 steps) | ready: `./poly check` |
 | 2 — Volume | 5M posts with skew: celebrities, viral hashtags, years of history. Same queries, now with EXPLAIN in hand | planned |
 
 ## Useful commands

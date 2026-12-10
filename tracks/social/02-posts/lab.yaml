@@ -27,3 +27,7 @@ steps:
     title: Hashtag digest
     goal: The latest N posts for each of several tags in one request (top-N per group).
     tests: 15-digest
+  - id: related
+    title: Related hashtags
+    goal: For a tag, the other tags of its posts ranked by shared posts (co-occurrence, a self-join or an unwind).
+    tests: 16-related

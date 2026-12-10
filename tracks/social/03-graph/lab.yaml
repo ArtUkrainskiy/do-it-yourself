@@ -26,3 +26,7 @@ steps:
     title: Friends of friends
     goal: Follow suggestions ranked by mutual follows, and "followed by people you follow".
     tests: 15-discovery
+  - id: known
+    title: Followers you know
+    goal: Followers of an account whom the viewer follows — an intersection of two follow lists, with a cursor.
+    tests: 16-known

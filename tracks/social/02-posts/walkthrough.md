@@ -184,7 +184,30 @@ creates three of them.
 - **Mongo**: `$sort` + `$group` with `$topN` / `$firstN` (5.2+) still scans all matching posts; per-tag
   queries or `$unionWith` with `$limit` per tag behave like LATERAL.
 
-## 10. Small things that are 500s in disguise
+## 10. Related hashtags: co-occurrence
+
+"Which tags appear together with `#coffee`" is a self-join of the tag relation with itself on the post:
+
+```sql
+SELECT t2.tag, count(*) AS posts
+FROM post_tags t1
+JOIN post_tags t2 ON t2.post_id = t1.post_id AND t2.tag <> t1.tag
+JOIN posts p ON p.id = t1.post_id  -- + visibility
+WHERE t1.tag = 'coffee'
+GROUP BY t2.tag ORDER BY posts DESC, t2.tag LIMIT 10
+```
+
+- The cost is "all posts with `#coffee`" × "tags per post", then a group-by — for a viral tag that is millions of
+  rows for 10 answers. The same shape as top-N per group: correct and cheap at stage 1, the first thing to
+  precompute at stage 2 (a `tag_pairs(tag, other, posts)` table updated on write, or a periodic batch).
+- **Arrays** (PG `text[]`, Mongo): `unnest` / `$unwind` the tags of the matching posts and group. With an array the
+  query reads the post once; with a link table it reads the link rows twice. Either way the middle is the same size.
+- The pair is not symmetric in rank: `#coffee` may be the top related tag of `#latte`, while `#latte` is tenth for
+  `#coffee`. The test checks both directions.
+- A post edit changes pairs, and so does a hidden author. Counting on read gets this for free; a stored pairs
+  table must react to all of it — the same list as for `post_count`.
+
+## 11. Small things that are 500s in disguise
 
 - A malformed id in the path (`/posts/not-an-id`): PG throws `invalid input syntax for type uuid`,
   Mongo `ObjectId()` throws on a bad string. Validate before querying → 404.
@@ -210,3 +233,4 @@ creates three of them.
 9. In MySQL, why can `UNIQUE (tag)` reject `cafe` after `café` was inserted? How do you fix it without
    losing case-insensitive search elsewhere?
 10. `created_at::date` gave different answers in staging and production. What happened?
+11. "Related hashtags": write the query. What does it cost for a viral tag, and what would you precompute?
