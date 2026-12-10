@@ -16,7 +16,7 @@ may get in the way three labs later. That is the point.
 | # | Lab | What happens in the story |
 |---|---|---|
 | 01 | [Profiles and registration](01-profiles/) | MVP: reference data, sign-up, profiles, people search |
-| 02 | Posts and hashtags | users start posting photos |
+| 02 | [Posts and hashtags](02-posts/) | users start posting photos and videos; the old app's posts move over |
 | 03 | Follows, private accounts, blocks | social graph and visibility |
 | 04 | Likes and comments | counters, viral posts |
 | 05 | Home feed | the most loaded endpoint in the product |

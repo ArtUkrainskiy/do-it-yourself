@@ -1,0 +1,8 @@
+[
+  {
+    "method": "PUT",
+    "path": "/countries/{code}",
+    "file": "../../01-profiles/fixtures/countries.json",
+    "exclude": ["code"]
+  }
+]

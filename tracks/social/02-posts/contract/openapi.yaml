@@ -1,0 +1,451 @@
+openapi: 3.1.0
+info:
+  title: Kadr API — lab 02 (posts and hashtags)
+  version: 1.0.0
+  description: |
+    Posts with photos and videos, hashtags, profile and hashtag feeds, post search,
+    author statistics and the hashtag digest.
+
+    **The lab 01 contract still applies** (users, countries, …): this file only adds endpoints.
+    The tests of this lab register users through `POST /users` and delete/restore them
+    through the lab 01 endpoints.
+
+    General rules (same as lab 01):
+    - Request and response bodies are JSON. Unknown fields in requests are ignored.
+    - Timestamps are RFC 3339 in UTC with millisecond precision (`2026-11-26T10:00:00.123Z`);
+      dates without time are `YYYY-MM-DD`. "Day" and "week" are UTC days and ISO weeks (Monday first).
+    - Errors: `validation` → 422 (with `fields`), `not_found` → 404.
+    - No authentication: the author is in the path.
+
+    **Visibility.** A post is *visible* while its author is not deleted. Posts of a deleted user
+    disappear everywhere — `GET /posts/{id}`, feeds, search, hashtag counters, autocomplete, digest —
+    and come back as they were when the user is restored. Nothing about the posts changes on deletion.
+
+    **Hashtags** are extracted from the post text by the server (the client does not send them):
+    - a hashtag starts with `#` that is at the start of the text or right after a character
+      that is not a letter, digit or `_`;
+    - then come 1–50 characters, each a letter (any alphabet), a digit or `_`; the tag ends at the first
+      other character. A run longer than 50 characters is not a hashtag;
+    - at least one letter is required: `#2024` is not a hashtag;
+    - the tag is stored in lower case (`#Coffee` → `coffee`, `#КОФЕ` → `кофе`). Nothing else is normalised:
+      `café` and `cafe` are **different** tags;
+    - a post's `hashtags` are unique, in order of first appearance; at most 30 per post.
+
+    Examples: `"#Coffee time at the #coffee-shop"` → `[coffee]`; `"a#b ##double #c++"` → `[double, c]`;
+    `"#Café vs #cafe"` → `[café, cafe]`.
+
+    **Feeds and search** are sorted by `created_at` desc, then `id` desc, and paginated with a cursor
+    (as `GET /users` in lab 01): a new post must not shift the page being read, and posts with the same
+    `created_at` are neither lost nor repeated between pages.
+
+servers:
+  - url: http://localhost:8080
+
+tags:
+  - name: posts
+  - name: hashtags
+  - name: stats
+
+paths:
+  /users/{username}/posts:
+    parameters:
+      - $ref: "#/components/parameters/Username"
+    post:
+      tags: [posts]
+      summary: Publish a post.
+      description: |
+        `created_at` may be given when posts are imported from the old app: it must not be in the future
+        and not earlier than `2010-01-01T00:00:00Z`. Without it — the current time.
+        The author does not exist or is deleted → 404. A failed request creates nothing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PostInput" }
+      responses:
+        "201": { $ref: "#/components/responses/Post" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/Validation" }
+    get:
+      tags: [posts]
+      summary: The author's feed — their posts, newest first.
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200": { $ref: "#/components/responses/PostPage" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/Validation" }
+
+  /posts/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [posts]
+      description: A post of a deleted author → 404 (until the author is restored).
+      responses:
+        "200": { $ref: "#/components/responses/Post" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [posts]
+      summary: Edit a post.
+      description: |
+        Only `text` and/or `media` can change (`media` is replaced as a whole). At least one of them is required.
+        Hashtags are extracted again from the new text. `edited_at` becomes the current time,
+        `created_at` does not change. Validation is the same as on creation; a failed request changes nothing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                text: { $ref: "#/components/schemas/PostText" }
+                media: { $ref: "#/components/schemas/MediaList" }
+      responses:
+        "200": { $ref: "#/components/responses/Post" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/Validation" }
+    delete:
+      tags: [posts]
+      summary: Delete a post for good (no restore).
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /posts:
+    get:
+      tags: [posts]
+      summary: Post search. All filters are optional and combine with AND.
+      parameters:
+        - name: q
+          in: query
+          description: |
+            A substring of the text, case-insensitive, 2–100 characters. Literal: `%` and `_` are ordinary characters.
+          schema: { type: string, minLength: 2, maxLength: 100 }
+        - name: tags
+          in: query
+          description: Comma-separated hashtags without `#`, case-insensitive, 1–10 of them.
+          schema: { type: string, example: "coffee,berlin" }
+        - name: tags_mode
+          in: query
+          description: "`all` — the post has every tag (default); `any` — at least one of them."
+          schema: { type: string, enum: [all, any], default: all }
+        - name: author
+          in: query
+          description: Username, case-insensitive. An unknown or deleted user gives an empty result, not 404.
+          schema: { type: string }
+        - name: country
+          in: query
+          description: The author's country (the current one in their profile), case-insensitive.
+          schema: { type: string, pattern: "^[A-Za-z]{2}$" }
+        - name: media
+          in: query
+          description: The post has at least one media item of this kind.
+          schema: { type: string, enum: [photo, video] }
+        - name: from
+          in: query
+          description: "`created_at >= from` (RFC 3339)."
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          description: "`created_at < to` (RFC 3339)."
+          schema: { type: string, format: date-time }
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200": { $ref: "#/components/responses/PostPage" }
+        "422": { $ref: "#/components/responses/Validation" }
+
+  /hashtags:
+    get:
+      tags: [hashtags]
+      summary: Hashtag autocomplete.
+      description: |
+        Hashtags that start with `prefix` and have at least one visible post.
+        Sorted by `post_count` desc, then `tag` asc.
+      parameters:
+        - name: prefix
+          in: query
+          required: true
+          description: 1–50 characters, without `#`, case-insensitive, literal (`_` is not a wildcard).
+          schema: { type: string, minLength: 1, maxLength: 50 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [tag, post_count]
+                      properties:
+                        tag: { type: string }
+                        post_count: { type: integer }
+        "422": { $ref: "#/components/responses/Validation" }
+
+  /hashtags/{tag}:
+    parameters:
+      - $ref: "#/components/parameters/Tag"
+    get:
+      tags: [hashtags]
+      description: A hashtag exists while at least one visible post has it; otherwise 404.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tag, post_count, last_post_at]
+                properties:
+                  tag: { type: string, example: coffee }
+                  post_count: { type: integer, description: visible posts with this tag }
+                  last_post_at: { type: string, format: date-time, description: the latest `created_at` among them }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /hashtags/{tag}/posts:
+    parameters:
+      - $ref: "#/components/parameters/Tag"
+    get:
+      tags: [hashtags]
+      summary: The hashtag feed — visible posts with this tag, newest first. An unknown tag gives an empty page.
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200": { $ref: "#/components/responses/PostPage" }
+        "422": { $ref: "#/components/responses/Validation" }
+
+  /hashtag-digest:
+    get:
+      tags: [hashtags]
+      summary: For each requested hashtag — its counter and its latest posts.
+      description: |
+        `items` follow the order of `tags` in the request (case-insensitive; duplicates are dropped).
+        A tag without visible posts is still included: `post_count: 0`, `posts: []`.
+        `posts` are the latest `per_tag` visible posts with this tag (`created_at` desc, `id` desc).
+      parameters:
+        - name: tags
+          in: query
+          required: true
+          description: Comma-separated, 1–20 tags.
+          schema: { type: string }
+        - name: per_tag
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 10, default: 3 }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [tag, post_count, posts]
+                      properties:
+                        tag: { type: string }
+                        post_count: { type: integer }
+                        posts: { type: array, items: { $ref: "#/components/schemas/Post" } }
+        "422": { $ref: "#/components/responses/Validation" }
+
+  /users/{username}/stats:
+    parameters:
+      - $ref: "#/components/parameters/Username"
+    get:
+      tags: [stats]
+      summary: The author's statistics over a period.
+      description: |
+        Only the author's posts with `created_at` inside the period count (UTC days `from`..`to` inclusive).
+        - `by_week` — every ISO week (Monday first) that intersects the period, ascending,
+          **including weeks without posts** (`posts: 0`). Edge weeks count only the days inside the period.
+        - `top_hashtags` — up to 5 tags by the number of the author's posts with them, then `tag` asc.
+        - `longest_streak` — the longest run of consecutive days with at least one post. Ties → the latest run.
+          `null` if there are no posts in the period.
+        A deleted or unknown author → 404.
+      parameters:
+        - name: from
+          in: query
+          required: true
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          required: true
+          description: "`to >= from`, the period is at most 366 days."
+          schema: { type: string, format: date }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Stats" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/Validation" }
+
+components:
+  parameters:
+    Username:
+      name: username
+      in: path
+      required: true
+      description: case-insensitive
+      schema: { type: string }
+    Tag:
+      name: tag
+      in: path
+      required: true
+      description: Without `#`, case-insensitive. Non-Latin tags are percent-encoded in the URL (UTF-8).
+      schema: { type: string }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+    Cursor:
+      name: cursor
+      in: query
+      description: "`next_cursor` from the previous page; opaque to the client. A broken cursor → 422."
+      schema: { type: string }
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string, enum: [validation, not_found] }
+            message: { type: string }
+            fields:
+              type: object
+              additionalProperties: { type: string }
+
+    PostText:
+      type: string
+      maxLength: 2200
+      description: May be empty. Length is counted in characters (code points), not bytes.
+    Media:
+      type: object
+      required: [kind, url, width, height]
+      properties:
+        kind: { type: string, enum: [photo, video] }
+        url: { type: string, maxLength: 500, description: "must start with `https://`" }
+        width: { type: integer, minimum: 1, maximum: 10000 }
+        height: { type: integer, minimum: 1, maximum: 10000 }
+        duration_ms:
+          type: [integer, "null"]
+          minimum: 1
+          maximum: 600000
+          description: Required for `video`; must be absent or null for `photo`.
+        alt: { type: [string, "null"], maxLength: 300, description: alternative text }
+    MediaList:
+      type: array
+      minItems: 1
+      maxItems: 10
+      description: Order matters (it is the carousel order) and is preserved.
+      items: { $ref: "#/components/schemas/Media" }
+    PostInput:
+      type: object
+      required: [media]
+      properties:
+        text: { $ref: "#/components/schemas/PostText" }
+        media: { $ref: "#/components/schemas/MediaList" }
+        created_at: { type: string, format: date-time, description: only for import, see POST }
+
+    Post:
+      type: object
+      required: [id, author, text, hashtags, media, created_at, edited_at]
+      properties:
+        id: { type: string }
+        author:
+          type: object
+          required: [username, display_name]
+          description: The author's **current** username and display_name (a rename shows in old posts).
+          properties:
+            username: { type: string }
+            display_name: { type: string }
+        text: { type: string }
+        hashtags: { type: array, items: { type: string } }
+        media:
+          type: array
+          description: as sent; `duration_ms` and `alt` are always present (null if not set)
+          items: { $ref: "#/components/schemas/Media" }
+        created_at: { type: string, format: date-time }
+        edited_at: { type: [string, "null"], format: date-time }
+
+    Stats:
+      type: object
+      required: [username, from, to, posts, by_week, top_hashtags, longest_streak]
+      properties:
+        username: { type: string }
+        from: { type: string, format: date }
+        to: { type: string, format: date }
+        posts: { type: integer, description: posts in the period }
+        by_week:
+          type: array
+          items:
+            type: object
+            required: [week, posts]
+            properties:
+              week: { type: string, format: date, description: Monday of the ISO week }
+              posts: { type: integer }
+        top_hashtags:
+          type: array
+          maxItems: 5
+          items:
+            type: object
+            required: [tag, posts]
+            properties:
+              tag: { type: string }
+              posts: { type: integer }
+        longest_streak:
+          type: [object, "null"]
+          required: [days, from, to]
+          properties:
+            days: { type: integer }
+            from: { type: string, format: date }
+            to: { type: string, format: date }
+
+  responses:
+    Post:
+      description: The post
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Post" }
+    PostPage:
+      description: A page of posts
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [items, next_cursor]
+            properties:
+              items: { type: array, items: { $ref: "#/components/schemas/Post" } }
+              next_cursor: { type: [string, "null"], description: null on the last page }
+    NotFound:
+      description: Not found
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Validation:
+      description: Validation error; `fields` names the parameter or body field
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }

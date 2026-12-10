@@ -1,0 +1,29 @@
+# Steps of the lab: `./poly check` walks them in order and stops at the first red one.
+# Format: see tracks/social/01-profiles/lab.yaml.
+title: Posts and hashtags
+steps:
+  - id: posts
+    title: Posts
+    goal: Create, read, edit, delete; media validation; import with created_at; posts of a deleted author are hidden.
+    tests: 10-posts
+    seed: ../../01-profiles/fixtures/countries.json
+  - id: hashtags
+    title: Hashtags
+    goal: Extract tags from the text by the rules, lower case, counters that follow edits and hidden authors, autocomplete.
+    tests: 11-hashtags
+  - id: feeds
+    title: Author and hashtag feeds
+    goal: Newest first, a cursor that survives equal created_at and new posts.
+    tests: 12-feeds
+  - id: search
+    title: Post search
+    goal: Tags AND/ANY, a literal substring, the author's country, media kind, a half-open time range.
+    tests: 13-search
+  - id: stats
+    title: Author statistics
+    goal: Posts by ISO week including empty weeks, top-5 hashtags, the longest streak of days. UTC days.
+    tests: 14-stats
+  - id: digest
+    title: Hashtag digest
+    goal: The latest N posts for each of several tags in one request (top-N per group).
+    tests: 15-digest
