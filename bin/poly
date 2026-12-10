@@ -36,6 +36,7 @@ poly — the sqlpolygon runner
 Getting started:
   poly start <lab> [postgres|mysql|mongo]
                                       one command: start the DB and show what to do in the lab
+  poly stop [--wipe]                  stop the DB (same as `poly db down`; data is kept unless --wipe)
   poly setup [postgres|mysql|mongo|all]
                                       check the environment and pull images of the chosen DB
                                       (default: $POLY_DB) + tools
@@ -133,7 +134,11 @@ cmd_db() {
       ;;
     down)
       local wipe=0
-      [ "${1:-}" = "--wipe" ] && wipe=1
+      case "${1:-}" in
+        "") ;;
+        --wipe) wipe=1 ;;
+        *) die "usage: poly stop [--wipe]  (or: poly db down [--wipe])" ;;
+      esac
       local profiles=() e
       for e in "${ENGINES[@]}"; do profiles+=(--profile "$e"); done
       if [ $wipe -eq 1 ]; then
@@ -731,6 +736,7 @@ EOF
 # ───────────────────────── dispatch ─────────────────────────
 case "${1:-help}" in
   start)  shift; cmd_start "$@" ;;
+  stop)   shift; cmd_db down "$@" ;;
   setup)  shift; cmd_setup "$@" ;;
   doctor) cmd_doctor ;;
   uninstall) shift; cmd_uninstall "$@" ;;

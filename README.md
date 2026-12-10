@@ -95,6 +95,7 @@ The plan and the open questions are in [BACKLOG.md](BACKLOG.md).
 
 ```
 ./poly start <lab> [db]      start the DB and show the task
+./poly stop [--wipe]         stop the DB (data is kept; --wipe deletes it)
 ./poly setup [db|all]        prepare the environment (images of the chosen DB or all)
 ./poly doctor                check the environment
 ./poly uninstall             remove everything: containers, DB data, images (with confirmation)
