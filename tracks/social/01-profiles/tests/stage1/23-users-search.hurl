@@ -9,7 +9,7 @@ POST {{host}}/interests
 { "slug": "s{{run}}-c", "name": "S child", "parent": "s{{run}}" }
 HTTP 201
 
-# registered in this order: one → two → three (results are newest first)
+# registered in this order: one → two → three (results are newest first; the delay keeps created_at apart)
 POST {{host}}/users
 { "username": "s{{run}}_one", "email": "s1_{{run}}@example.com", "password": "12345678", "display_name": "One",
   "country": "DE", "languages": ["en"], "interests": ["s{{run}}-c"] }
@@ -18,13 +18,17 @@ HTTP 201
 one_id: jsonpath "$.id"
 
 POST {{host}}/users
+[Options]
+delay: 5
 { "username": "s{{run}}_two", "email": "s2_{{run}}@example.com", "password": "12345678", "display_name": "Two",
   "country": "FR", "interests": ["s{{run}}"] }
 HTTP 201
 
 POST {{host}}/users
+[Options]
+delay: 5
 { "username": "S{{run}}_Three", "email": "s3_{{run}}@example.com", "password": "12345678", "display_name": "Three",
-  "country": "DE", "languages": ["de", "en"], "interests": ["s{{run}}-c", "coffee"] }
+  "country": "DE", "languages": ["de", "en"], "interests": ["s{{run}}-c", "s{{run}}", "coffee"] }
 HTTP 201
 
 # deleted — must not appear in search
@@ -36,7 +40,7 @@ HTTP 201
 DELETE {{host}}/users/s{{run}}_gone
 HTTP 200
 
-# the interest includes its subtree
+# the interest includes its subtree; Three has both s and s-c and is listed once
 GET {{host}}/users?interest=s{{run}}
 HTTP 200
 [Asserts]
@@ -68,6 +72,21 @@ HTTP 200
 jsonpath "$.items" count == 1
 jsonpath "$.items[0].username" == "S{{run}}_Three"
 
+# a language at any position, not only the first one
+GET {{host}}/users?interest=s{{run}}&language=en
+HTTP 200
+[Asserts]
+jsonpath "$.items" count == 2
+jsonpath "$.items[0].username" == "S{{run}}_Three"
+jsonpath "$.items[1].username" == "s{{run}}_one"
+
+# a full last page has no next_cursor
+GET {{host}}/users?interest=s{{run}}-c&limit=2
+HTTP 200
+[Asserts]
+jsonpath "$.items" count == 2
+jsonpath "$.next_cursor" == null
+
 # username prefix, case-insensitive
 GET {{host}}/users?q=S{{run}}_T
 HTTP 200
@@ -92,6 +111,14 @@ jsonpath "$.items[0].username" == "s{{run}}_two"
 GET {{host}}/users
 [Query]
 q: %{{run}}
+HTTP 200
+[Asserts]
+jsonpath "$.items" count == 0
+
+# nor is the LIKE escape character: "s…\_" must not become "s…_" (default escape in PG and MySQL)
+GET {{host}}/users
+[Query]
+q: s{{run}}\\_
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 0
@@ -155,7 +182,7 @@ HTTP 200
 jsonpath "$.items" count == 1
 jsonpath "$.items[0].username" == "s{{run}}_one"
 
-# default limit is 20; the whole list is not returned
+# default limit is 20 (on a fresh DB there may be fewer users)
 GET {{host}}/users
 HTTP 200
 [Asserts]

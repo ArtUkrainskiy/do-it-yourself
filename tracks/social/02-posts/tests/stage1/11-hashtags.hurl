@@ -20,6 +20,7 @@ POST {{host}}/users/h{{run}}_a/posts
 HTTP 201
 [Captures]
 p1: jsonpath "$.id"
+p1_at: jsonpath "$.created_at"
 [Asserts]
 jsonpath "$.hashtags" count == 6
 jsonpath "$.hashtags[0]" == "coffee{{run}}"
@@ -38,6 +39,18 @@ jsonpath "$.hashtags" count == 3
 jsonpath "$.hashtags[0]" == "first_{{run}}2"
 jsonpath "$.hashtags[1]" == "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
 jsonpath "$.hashtags[2]" == "in{{run}}brackets"
+
+# marks are tag characters (नमस्ते is whole); "#a#b" is one tag; ² is not a decimal digit and ends the tag;
+# 50 Cyrillic letters are 50 characters, not 100 bytes
+POST {{host}}/users/h{{run}}_a/posts
+{ "text": "#नमस्ते{{run}} #hab{{run}}#hb{{run}} #hsup{{run}}²y #жжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжж #жжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжж", "media": [{"kind": "photo", "url": "https://cdn.example.com/p.jpg", "width": 1080, "height": 1080}] }
+HTTP 201
+[Asserts]
+jsonpath "$.hashtags" count == 4
+jsonpath "$.hashtags[0]" == "नमस्ते{{run}}"
+jsonpath "$.hashtags[1]" == "hab{{run}}"
+jsonpath "$.hashtags[2]" == "hsup{{run}}"
+jsonpath "$.hashtags[3]" == "жжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжж"
 
 # 30 hashtags is fine, 31 is not
 POST {{host}}/users/h{{run}}_a/posts
@@ -120,12 +133,41 @@ HTTP 200
 [Asserts]
 jsonpath "$.post_count" == 1
 
-# a deleted post takes its tags with it
+# last_post_at follows deletions too
+POST {{host}}/users/h{{run}}_a/posts
+{ "text": "newest #coffee{{run}}", "media": [{"kind": "photo", "url": "https://cdn.example.com/p.jpg", "width": 1080, "height": 1080}] }
+HTTP 201
+[Captures]
+p3: jsonpath "$.id"
+p3_at: jsonpath "$.created_at"
+
+GET {{host}}/hashtags/coffee{{run}}
+HTTP 200
+[Asserts]
+jsonpath "$.last_post_at" == "{{p3_at}}"
+
+DELETE {{host}}/posts/{{p3}}
+HTTP 204
+
+GET {{host}}/hashtags/coffee{{run}}
+HTTP 200
+[Asserts]
+jsonpath "$.post_count" == 2
+jsonpath "$.last_post_at" == "{{p1_at}}"
+
+# a deleted post takes its tags with it, from autocomplete too
 DELETE {{host}}/posts/{{p2}}
 HTTP 204
 
 GET {{host}}/hashtags/tea{{run}}
 HTTP 404
+
+GET {{host}}/hashtags
+[Query]
+prefix: tea{{run}}
+HTTP 200
+[Asserts]
+jsonpath "$.items" count == 0
 
 # posts of a deleted author do not count, and count again after restore
 DELETE {{host}}/users/h{{run}}_b

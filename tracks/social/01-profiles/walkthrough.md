@@ -28,6 +28,8 @@ Two parallel registrations both pass the check (stage 2 will check exactly this)
   specify the same collation), or store a separate field `username_lc` with a unique index on it.
   The second is more predictable. ✔ A query **without** the collation is worse than slow: it does a full scan
   **and compares case-sensitively** — `find({username: "USER5"})` returned 0 documents, with the collation 1.
+  A third way removes that trap: create the collection with a default `collation`; its indexes and queries
+  inherit it.
 
 ## 2. Soft delete and uniqueness
 
@@ -43,8 +45,9 @@ to active rows only**.
   field or with `null` are in the index, deleted ones are not. Older versions needed an explicit `active: true` flag.
 
 The restore test checks the reverse: while the account was deleted, the username was taken → 409, **and nothing
-was changed**. Constraint + transaction, and the unique-violation error must map to the right field
-(`username` or `email`), otherwise `fields` will lie.
+was changed**. The tests want **every** taken field in `fields`, and a unique-violation error names only the
+first index it hit. So check both fields before writing to fill `fields`; the constraint stays as the backstop for
+races, and its error must map to the right field.
 
 ## 3. Reference data "in use" — including deleted users
 
@@ -55,8 +58,9 @@ was changed**. Constraint + transaction, and the unique-violation error must map
   remember the race.
 - **Mongo:** there are no foreign keys. You have to check `users.countDocuments({country: "QY"}, {limit: 1})`
   yourself, and **between the check and the delete someone can register with that country**. Either accept
-  that (and say so out loud in the interview), or use a transaction (it will not help either:
-  the conflict is on different documents, see write skew in the `row-locks` topic and the booking theme).
+  that (and say so out loud in the interview), or make the two writes collide. A transaction alone does not help:
+  they touch different documents (write skew). With a counter on the country — registration increments it,
+  delete requires it to be 0, both in transactions — the two hit the same document and one of them fails.
 
 ## 4. The interest tree
 
@@ -100,7 +104,7 @@ GET /users?interest=art&country=DE&limit=20&cursor=...
 
 1. Expand the subtree into a list of slugs (the tree is small, it can be cached).
 2. Find users with at least one of these interests: `EXISTS` / semi-join, not `JOIN` + `DISTINCT`
-   (a user with two matching interests must not show up twice).
+   (a user with two matching interests must not show up twice — the test has one).
 3. Sort by `(created_at DESC, id DESC)` and cut by the cursor.
 
 At stage 1 this is about correctness. At stage 2, with 1M users, the classic problem shows up: **the filter is in the link
@@ -151,10 +155,11 @@ validation of all references before writing to a single document).
 ## 10. Smaller things the tests look at
 
 - `PUT` is a full replace: a field missing from the body is reset (`phone_code` → null).
-- A name change of your own username (`dora` → `Dora`) is not a conflict with yourself.
+- Changing only the case of your own username (`dora` → `Dora`) is not a conflict with yourself.
 - The password is not returned anywhere; storing it — slow hash only (bcrypt / scrypt / argon2).
   bcrypt truncates input to **72 bytes** (not characters!): 72 Cyrillic characters is 144 bytes.
-- 13 years "as of today in UTC": February 29 and the user's timezone are edge cases worth asking about in a review.
+- 13 years "as of today in UTC": the contract settles February 29 (born 29 Feb → 13 on 1 March in a common year);
+  the user's own time zone is still an edge case worth raising in a review.
 
 ---
 

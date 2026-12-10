@@ -36,7 +36,8 @@ and 02 and changes a few of their rules: keep building the same service, on the 
   does not make you a mutual friend.
 - A block works both ways for posts and follows, but it **hides only the blocker**: for the blocked user
   the blocker does not exist (404), while the blocker still sees the blocked user's profile.
-- Private content is 403 `private` (the account exists), hidden users are 404 (they do not).
+- A private account's posts, stats and lists → 403 `private` (the account exists); a hidden user → 404 (they do
+  not); a single post you may not see → 404.
 - Hashtag counters count only public authors and are the same for everyone; feeds and search depend on
   the viewer.
 - Deleted users disappear from counters, lists, suggestions and "followed by", and come back on restore.
@@ -59,7 +60,7 @@ The tests create their own users and posts. The lab 01 and lab 02 tests must sta
 
 | Stage | What is checked | Status |
 |---|---|---|
-| 1 — Correctness | the contract (~250 requests, 6 steps) | ready: `./poly check` |
+| 1 — Correctness | the contract (~280 requests, 6 steps) | ready: `./poly check` |
 | 2 — Volume | celebrities with millions of followers, people following thousands; feeds and suggestions under that skew | planned |
 
 ## Useful commands

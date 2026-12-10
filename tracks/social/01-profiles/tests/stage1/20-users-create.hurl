@@ -37,7 +37,8 @@ jsonpath "$.interests[2].slug" == "street-photo"
 jsonpath "$.interests[2].name" == "Street photography"
 jsonpath "$.password" not exists
 jsonpath "$.password_hash" not exists
-jsonpath "$.created_at" matches /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|\+00:00)$/
+jsonpath "$.created_at" matches /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3,}(Z|\+00:00)$/
+jsonpath "$.updated_at" matches /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3,}(Z|\+00:00)$/
 jsonpath "$.updated_at" exists
 
 # lookup is case-insensitive, the display form is preserved

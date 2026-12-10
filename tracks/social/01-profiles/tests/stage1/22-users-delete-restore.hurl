@@ -1,9 +1,14 @@
 # Deletion with restore: username/email are freed immediately,
 # reference data that a restorable user points to cannot be deleted.
 
-# a dedicated country and interest, to check in_use
+# a dedicated country, language and interest, to check in_use. QY and qy are shared between runs (earlier
+# runs' users may hold them too); only the per-run interest d{{run}} proves that a deleted user locks it.
 PUT {{host}}/countries/QY
 { "name": "Delete-test land" }
+HTTP *
+
+PUT {{host}}/languages/qy
+{ "name": "Zz delete-test tongue" }
 HTTP *
 
 POST {{host}}/interests
@@ -17,7 +22,7 @@ POST {{host}}/users
   "password": "12345678",
   "display_name": "Frank",
   "country": "QY",
-  "languages": ["en"],
+  "languages": ["en", "qy"],
   "interests": ["d{{run}}"]
 }
 HTTP 201
@@ -35,6 +40,11 @@ HTTP 409
 [Asserts]
 jsonpath "$.error.code" == "in_use"
 
+DELETE {{host}}/languages/qy
+HTTP 409
+[Asserts]
+jsonpath "$.error.code" == "in_use"
+
 # deletion
 DELETE {{host}}/users/frank_{{run}}
 HTTP 200
@@ -42,7 +52,7 @@ HTTP 200
 jsonpath "$.id" == "{{frank_id}}"
 jsonpath "$.username" == "Frank_{{run}}"
 jsonpath "$.deleted_at" exists
-jsonpath "$.restore_until" exists
+jsonpath "$.restore_until" toDate "%+" daysAfterNow >= 29
 
 GET {{host}}/users/Frank_{{run}}
 HTTP 404
@@ -58,6 +68,8 @@ jsonpath "$.error.code" == "in_use"
 
 DELETE {{host}}/countries/QY
 HTTP 409
+[Asserts]
+jsonpath "$.error.code" == "in_use"
 
 # username and email are free: someone else takes them (with a different case)
 POST {{host}}/users
@@ -96,6 +108,21 @@ jsonpath "$.display_name" == "Frank"
 jsonpath "$.country.code" == "QY"
 jsonpath "$.languages[0].code" == "en"
 jsonpath "$.interests[0].slug" == "d{{run}}"
+
+# names come from the reference data as it is now
+PUT {{host}}/countries/QY
+{ "name": "Renamed land {{run}}" }
+HTTP 200
+
+PATCH {{host}}/interests/d{{run}}
+{ "name": "Renamed interest {{run}}" }
+HTTP 200
+
+GET {{host}}/users/frank_{{run}}
+HTTP 200
+[Asserts]
+jsonpath "$.country.name" == "Renamed land {{run}}"
+jsonpath "$.interests[0].name" == "Renamed interest {{run}}"
 
 GET {{host}}/users/frank_{{run}}
 HTTP 200

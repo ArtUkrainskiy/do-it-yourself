@@ -32,19 +32,20 @@ Ask yourself: is there a query that needs a media item **without** its post? Her
 
 ## 2. Extracting hashtags: the regex in your language is the trap
 
-The rule says "a letter of any alphabet". What `\w` means depends on the language:
+The contract defines tag characters by Unicode category: letters and marks (L, M), decimal digits (Nd), `_`.
+The class you want is `[\p{L}\p{M}\p{Nd}_]`. `\w` is not it, and what it means depends on the language:
 
 | Language | `\w` by default |
 |---|---|
-| Python 3 (`str`) | Unicode: `#кофе` is a tag |
-| JavaScript | ASCII only; use `/[\p{L}\p{N}_]/u` |
+| Python 3 (`str`) | Unicode, but without marks: `#नमस्ते` stops at `नमस` (the test has it); includes `²` |
+| JavaScript | ASCII only; use `/[\p{L}\p{M}\p{Nd}_]/u` |
 | Java | ASCII only unless `Pattern.UNICODE_CHARACTER_CLASS` |
-| Go (`regexp`) | ASCII only; use `[\p{L}\p{N}_]` |
+| Go (`regexp`) | ASCII only; use `[\p{L}\p{M}\p{Nd}_]` |
 | PHP (PCRE) | ASCII only without the `u` modifier |
 
 Lower-casing has its own trap: in Java `"I".toLowerCase()` on a Turkish locale gives `ı`. Use
 `Locale.ROOT`. And "length in characters": `"😀".length` in JS is 2 (UTF-16 units), `len()` in Go
-counts bytes. The test with 2200 Cyrillic letters (4400 bytes) catches byte counting.
+counts bytes. The tests post 2200 Cyrillic letters (4400 bytes) and 2200 emoji (4400 UTF-16 units).
 
 Extract tags **in the app**, not in the DB: the rules are easier to test there, and they are the same
 for all three DBs.
@@ -60,7 +61,7 @@ The contract says only case is normalised. The tags themselves are already lower
   does not crash, the counters and feeds of the two tags merge. The fix is a binary or accent-sensitive
   collation on the tag column: `tag VARCHAR(50) COLLATE utf8mb4_bin` (or `utf8mb4_0900_as_cs`).
   ✔ The same applies to **search**: `lower(text) LIKE '%cafe%'` under `ai_ci` finds `CAFÉ`, and the test checks
-  that it does not. Add `COLLATE utf8mb4_bin` to the comparison (both sides are already lower case).
+  that it does not. Lower-case `q` in the app and compare `LOWER(text) COLLATE utf8mb4_bin LIKE :q`.
 - **Postgres.** The default collations are deterministic: `café ≠ cafe`. ✔ But `lower()` depends on the
   collation: under `C`, `lower('КОФЕ')` stays `КОФЕ`. This polygon's image uses
   `en_US.utf8`, so it works here — and that is exactly why it breaks on someone else's server.
@@ -96,7 +97,8 @@ user with 50,000 posts updates 50,000 rows. Interview question: **when is this d
 
 **Hashtag counters.** Counting on the fly (`count(*)` over visible posts) is always correct. A stored
 `post_count` is cheap to read but must react to: a post created, deleted, **edited** (tags change), an
-author deleted and **restored**. The test checks all five. Most bugs here are the last two.
+author deleted and **restored**. The tests check all five, and `last_post_at` after the newest post is deleted,
+and that autocomplete forgets a tag whose last post is gone. Most bugs here are the last ones.
 
 In Mongo, option A means `$lookup` on every query — a strong push towards option B (an `author_active`
 field in the post document).
@@ -148,7 +150,8 @@ creates three of them.
   Be explicit: `(created_at AT TIME ZONE 'UTC')::date` (PG); a `DATETIME` stored in UTC, or
   `CONVERT_TZ` (MySQL); `$dateTrunc` / `$dateToString` with `timezone: "UTC"` (Mongo). The test has two
   such posts: `01:00+03:00` on 6 Jan belongs to 5 Jan, and `01:00+03:00` on **Monday** 8 Jan is still
-  **Sunday** 7 Jan in UTC — the previous week.
+  **Sunday** 7 Jan in UTC — the previous week. Those posts catch a service that stores local wall-clock time;
+  they cannot catch a session time zone, because this polygon's DBs run in UTC. Check that one yourself.
 - **Weeks start on Monday.**
   - PG `date_trunc('week', …)` is ISO — but on a `timestamptz` it truncates in the session time zone too.
   - ✔ MySQL `YEARWEEK()` and `WEEK()` default to mode 0 — weeks **starting on Sunday**. Use

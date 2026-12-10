@@ -62,6 +62,10 @@ PATCH {{host}}/users/s{{run}}_c8
 { "is_private": true }
 HTTP 200
 
+POST {{host}}/users
+{ "username": "s{{run}}_c9", "email": "s{{run}}_c9@example.com", "password": "12345678", "display_name": "C9" }
+HTTP 201
+
 # v follows f1, f2, f3
 POST {{host}}/users/s{{run}}_f1/followers
 X-Viewer: s{{run}}_v
@@ -128,7 +132,8 @@ POST {{host}}/users/s{{run}}_c4/follow-requests/s{{run}}_f3/approve
 X-Viewer: s{{run}}_c4
 HTTP 200
 
-# not suggested: v itself, f1 (v follows it), c5 (v follows it), c6 (blocked v), c7 (deleted), c8 (only requested)
+# not suggested: v itself, f1 (v follows it), c5 (v follows it), c6 (blocked v), c9 (v blocked it), c7 (deleted),
+# c8 (f3 only requested)
 POST {{host}}/users/s{{run}}_v/followers
 X-Viewer: s{{run}}_f1
 HTTP 201
@@ -161,6 +166,16 @@ jsonpath "$.status" == "following"
 
 PUT {{host}}/users/s{{run}}_c6/blocks/s{{run}}_v
 X-Viewer: s{{run}}_c6
+HTTP 204
+
+POST {{host}}/users/s{{run}}_c9/followers
+X-Viewer: s{{run}}_f2
+HTTP 201
+[Asserts]
+jsonpath "$.status" == "following"
+
+PUT {{host}}/users/s{{run}}_v/blocks/s{{run}}_c9
+X-Viewer: s{{run}}_v
 HTTP 204
 
 POST {{host}}/users/s{{run}}_c7/followers
@@ -305,6 +320,21 @@ X-Viewer: s{{run}}_f3
 HTTP 200
 [Asserts]
 jsonpath "$.following" == "requested"
+
+GET {{host}}/users/s{{run}}_f3/relationship
+X-Viewer: s{{run}}_c8
+HTTP 200
+[Asserts]
+jsonpath "$.followed_by" == "requested"
+jsonpath "$.following" == "none"
+
+# a request is not a follow on the second hop either
+GET {{host}}/users/s{{run}}_c8/relationship
+X-Viewer: s{{run}}_v
+HTTP 200
+[Asserts]
+jsonpath "$.followed_by_following.count" == 0
+jsonpath "$.followed_by_following.sample" count == 0
 
 # a deleted followee is not in the sample
 DELETE {{host}}/users/s{{run}}_f2

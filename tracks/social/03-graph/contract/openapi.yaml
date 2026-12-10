@@ -15,15 +15,18 @@ info:
     There is still no login. The API gateway puts the username of the caller into the `X-Viewer` header
     (case-insensitive). Without the header the request is **anonymous**.
     - Endpoints marked *viewer required* answer **401** `unauthorized` without the header.
-    - An `X-Viewer` that is unknown or deleted → **401** everywhere.
+    - An `X-Viewer` that is unknown or deleted → **401** on every endpoint.
+    - The write endpoints of labs 01–02 (users: create, edit, delete, restore; posts: create, edit, delete) keep their
+      rules: they need no viewer and do not apply visibility.
 
     ## Relations
 
     A follow goes from a *follower* to a *target* and is in one of the states:
     `requested` (the target is private and has not decided yet) or `following`.
     - Following a public account → `following` at once. A private one → `requested`.
-    - The target approves (`following`) or declines (the request disappears). The follower can cancel a request
-      or unfollow; the target can remove a follower — all by deleting the relation.
+    - The target approves (→ `following`) or declines (the request is deleted).
+    - Deleting the relation: the follower unfollows or cancels a request; the target removes a follower.
+    - `followed_at` is when the relation became `following`: the follow itself, or the approval, or going public.
     - **Private → public**: all pending requests become `following` at that moment.
       Public → private: existing followers stay.
     - A block (from a *blocker* to a *blocked* user) removes the follows and requests **in both directions**.
@@ -32,25 +35,34 @@ info:
     ## Visibility (**changed**)
 
     For a viewer V, user A is **hidden** if A is deleted or A has blocked V. A hidden user looks like a user
-    that does not exist: 404 for the profile, the posts, the lists, a follow attempt.
-    (Users that V has blocked are *not* hidden from V.)
+    that does not exist: 404 for A's profile, posts, lists, stats, relationship, a follow attempt; and A is not
+    shown in other users' follower and following lists. Users that V has blocked are *not* hidden from V.
+    Counters (`followers_count`, `following_count`) ignore blocks.
 
     A post of author A is **visible to V** if A is not deleted, there is **no block between A and V in either
     direction**, and at least one holds: A is public; A is V; V follows A (`following`, not `requested`).
     An anonymous viewer sees only posts of public authors.
 
-    This rule now applies to every post endpoint of lab 02: `GET /posts/{id}` (404 if not visible),
-    the author feed, the hashtag feed, search and the digest's `posts`.
-    - The author feed and the author stats of a private account that V may not see → **403** `private`
-      (the account exists, its content is closed).
-    - **Hashtag counters** (`/hashtags/{tag}`, autocomplete, the digest's `post_count`) count only posts of
-      **public** authors that are not deleted. They are the same for every viewer.
+    This rule now applies to every post endpoint of lab 02:
+    - `GET /posts/{id}` → 404 if the post is not visible, whatever the reason.
+    - Author feed and author stats: 404 if the author is hidden; **403** `private` if the author is private and V
+      is neither the author nor a follower; otherwise 200 over the posts visible to V (none, if V has blocked the author).
+    - Hashtag feed, search, the digest's `posts`: only visible posts.
+    - **Hashtags themselves** — `post_count`, `last_post_at`, whether a tag exists (`/hashtags/{tag}` → 404),
+      autocomplete, the digest's `post_count` — use only posts of **public**, non-deleted authors. They are the same
+      for every viewer.
     - People search (`GET /users`) ignores blocks and privacy in this lab.
 
     ## Errors
 
     `unauthorized` → 401, `forbidden` → 403 (acting on someone else's data), `private` → 403 (closed content),
     `not_found` → 404, `blocked` → 409 (V tries to follow someone V has blocked), `validation` → 422.
+    Checks go in this order: viewer (401), path users exist and are not hidden (404), rights (403), the rest.
+
+    ## Lists
+
+    All user lists are sorted by their timestamp desc, then by username desc (case-insensitive); the cursor carries
+    both. Deleted users are not listed.
 
 servers:
   - url: http://localhost:8080
@@ -119,7 +131,7 @@ paths:
       summary: Followers of `username` (`following` only), most recent follow first.
       description: |
         A private account's list is open only to the account itself and its followers, otherwise 403 `private`.
-        Deleted users are not listed. Sorted by `followed_at` desc, then username; cursor pagination.
+        Users hidden from the viewer are not listed either.
       parameters:
         - $ref: "#/components/parameters/ViewerOptional"
         - $ref: "#/components/parameters/Limit"
@@ -171,7 +183,7 @@ paths:
       - $ref: "#/components/parameters/Cursor"
     get:
       tags: [follows]
-      summary: Pending requests to `username`, newest first (viewer required, only the account itself, else 403).
+      summary: Pending requests to `username`, by `requested_at` (viewer required, only the account itself, else 403).
       description: Requests from deleted users are not listed. Items carry `requested_at` instead of `followed_at`.
       responses:
         "200": { $ref: "#/components/responses/UserPage" }
@@ -214,7 +226,7 @@ paths:
       - $ref: "#/components/parameters/Cursor"
     get:
       tags: [blocks]
-      summary: Whom `username` has blocked, newest first (viewer = username, else 403). Items carry `blocked_at`.
+      summary: Whom `username` has blocked, by `blocked_at` (viewer = username, else 403).
       responses:
         "200": { $ref: "#/components/responses/UserPage" }
         "401": { $ref: "#/components/responses/Error" }
@@ -228,7 +240,7 @@ paths:
     put:
       tags: [blocks]
       summary: Block (viewer = username, else 403). Idempotent. Removes follows and requests both ways.
-      description: Blocking yourself → 422. An unknown `blocked` → 404 (a user who blocked you can be blocked too).
+      description: Blocking yourself → 422. Unknown or deleted `blocked` → 404. You can block a user who has blocked you.
       responses:
         "204": { description: Blocked }
         "401": { $ref: "#/components/responses/Error" }
@@ -256,7 +268,7 @@ paths:
         - `followed_by` — username → viewer, the same values;
         - `blocking` — the viewer has blocked username;
         - `followed_by_following` — people **the viewer follows** who **follow username** ("Followed by anna, bob
-          and 12 others"): `count` and `sample` — up to 3 usernames, sorted case-insensitively. Deleted users are not counted.
+          and 12 others"): `count` and `sample` — up to 3 usernames, sorted case-insensitively. Only `following` relations on both hops; deleted users are not counted.
         Yourself → 422; username hidden from the viewer → 404.
       responses:
         "200":
@@ -281,8 +293,8 @@ paths:
       description: |
         Candidates are accounts **followed by the people the viewer follows** (`following` both hops). Excluded:
         the viewer; accounts the viewer already follows or has requested; accounts with a block in either
-        direction; deleted accounts. Every candidate carries `mutual` — how many of the viewer's followees
-        follow it. Sorted by `mutual` desc, then username case-insensitively. No pagination: top `limit`.
+        direction; deleted accounts. Every candidate carries `mutual` — how many of the viewer's non-deleted
+        followees follow it. Sorted by `mutual` desc, then username case-insensitively. No pagination: top `limit`.
       responses:
         "200":
           description: OK

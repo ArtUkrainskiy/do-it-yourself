@@ -123,6 +123,10 @@ POST {{host}}/users/g{{run}}_b/followers
 X-Viewer: g{{run}}_d
 HTTP 401
 
+GET {{host}}/users/g{{run}}_b
+X-Viewer: g{{run}}_d
+HTTP 401
+
 # … and a deleted user cannot be followed
 POST {{host}}/users/g{{run}}_d/followers
 X-Viewer: g{{run}}_a

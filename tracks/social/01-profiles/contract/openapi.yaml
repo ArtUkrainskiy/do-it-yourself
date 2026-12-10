@@ -12,7 +12,11 @@ info:
     - Dates without time are `YYYY-MM-DD`.
     - Every error has the same format (`Error`) and code:
       `validation` → 422, `not_found` → 404, `conflict` / `in_use` / `has_children` → 409.
-    - Codes in the path (`{code}`) and in filters are case-insensitive.
+      Keys of `fields` are top-level request fields (`languages`, not `languages[1]`).
+      Validation (422) is checked before uniqueness (409). A request answered with 4xx changes nothing.
+    - Country and language codes are case-insensitive everywhere — path, query, request bodies — and are
+      compared after normalisation (`["en", "EN"]` is a duplicate). Interest slugs are matched exactly.
+    - Names in a user (country, languages, interests) are always the current names from the reference data.
     - No authentication in this lab: all endpoints are open.
 
 servers:
@@ -35,7 +39,7 @@ paths:
   /countries:
     get:
       tags: [reference]
-      summary: All countries, sorted by name.
+      summary: All countries, sorted by name, then code.
       responses:
         "200":
           description: OK
@@ -84,7 +88,7 @@ paths:
   /languages:
     get:
       tags: [reference]
-      summary: All languages, sorted by name.
+      summary: All languages, sorted by name, then code.
       responses:
         "200":
           description: OK
@@ -129,7 +133,7 @@ paths:
     get:
       tags: [reference]
       summary: The whole interest tree.
-      description: Root nodes and each node's children are sorted by name.
+      description: Root nodes and each node's children are sorted by name, then slug.
       responses:
         "200":
           description: OK
@@ -172,7 +176,7 @@ paths:
       tags: [reference]
       summary: Rename and/or move to another parent (the whole subtree moves with it).
       description: |
-        - `parent: null` makes the node a root.
+        - `parent: null` makes the node a root. A parent that does not exist → 422, `fields.parent`.
         - Moving a node under itself or under one of its descendants → 422, `fields.parent`.
         - If after the move the depth of any node in the subtree exceeds 3 → 422, `fields.parent`.
         - After a move, `path` must be correct for **every** descendant.
@@ -227,12 +231,15 @@ paths:
       summary: People search.
       description: |
         Returns only active (not deleted) users, **newest first**
-        (`created_at` desc; ties broken by `id`). Filters combine with AND.
+        (`created_at` desc, then `id` in a fixed order of your choice). Filters combine with AND.
 
-        - `interest` matches users who have that interest **or any of its descendants**.
-        - `q` is a username prefix, case-insensitive.
+        - `language` matches users who have that language at any position.
+        - `interest` matches users who have that interest **or any of its descendants**; each user once.
+        - `q` is a username prefix, case-insensitive and literal (`%`, `_`, `\`, `.` are ordinary characters).
+          An empty `q` is ignored.
         - Pagination is cursor-based: `next_cursor` from the response goes into `cursor` of the next request.
-          `next_cursor: null` means this is the last page. The cursor is an opaque string of your choice.
+          `next_cursor` is null exactly when there are no more items (a full last page has `null` too).
+          The cursor is an opaque string of your choice.
         - A filter with an unknown value (non-existent country, etc.) is not an error: it returns an empty list.
         - Invalid `limit` or `cursor` → 422.
       parameters:
@@ -426,14 +433,17 @@ components:
       required: [username, email, password, display_name]
       properties:
         username: { type: string, pattern: "^[A-Za-z0-9_]{3,30}$" }
-        email: { type: string, maxLength: 254, description: "local@domain, a simple check" }
-        password: { type: string, minLength: 8, maxLength: 72 }
+        email: { type: string, maxLength: 254, description: "exactly one `@`, no whitespace, a dot in the domain part: `a@b.c`" }
+        password: { type: string, minLength: 8, maxLength: 72, description: length in characters }
         display_name: { type: string, minLength: 1, maxLength: 60 }
         bio: { type: [string, "null"], maxLength: 300 }
         birth_date:
           type: [string, "null"]
           format: date
-          description: not in the future; the user is at least 13 years old (as of today, UTC)
+          description: |
+            The user is at least 13 today (UTC): born on or before today's date 13 years ago. If today is
+            29 February and that year had none, 28 February counts. So someone born on 29 February turns 13 on
+            1 March in a common year.
         country: { type: [string, "null"], description: an existing country code }
         languages:
           type: array

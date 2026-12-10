@@ -87,6 +87,32 @@ GET {{host}}/users/k{{run}}_b/relationship
 X-Viewer: k{{run}}_a
 HTTP 404
 
+# … nor in other people's lists, while counters ignore blocks
+POST {{host}}/users/k{{run}}_z/followers
+X-Viewer: k{{run}}_b
+HTTP 201
+[Asserts]
+jsonpath "$.status" == "following"
+
+GET {{host}}/users/k{{run}}_z/followers
+X-Viewer: k{{run}}_a
+HTTP 200
+[Asserts]
+jsonpath "$.items" count == 0
+
+GET {{host}}/users/k{{run}}_z/followers
+HTTP 200
+[Asserts]
+jsonpath "$.items" count == 1
+jsonpath "$.items[0].username" == "k{{run}}_b"
+
+GET {{host}}/users/k{{run}}_z
+X-Viewer: k{{run}}_a
+HTTP 200
+[Asserts]
+jsonpath "$.followers_count" == 1
+jsonpath "$.following_count" == 0
+
 # … but it does for everyone else
 GET {{host}}/users/k{{run}}_b
 HTTP 200
@@ -164,7 +190,7 @@ GET {{host}}/users/k{{run}}_b
 HTTP 200
 [Asserts]
 jsonpath "$.followers_count" == 0
-jsonpath "$.following_count" == 0
+jsonpath "$.following_count" == 1
 
 GET {{host}}/users/k{{run}}_b/blocks
 X-Viewer: k{{run}}_b

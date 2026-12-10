@@ -27,13 +27,14 @@ traps behind them.
 
 "My followers" is `WHERE target_id = ?`, "whom I follow" is `WHERE follower_id = ?`. The primary key
 `(follower_id, target_id)` covers only the second. The first needs its own index:
-`(target_id, status, followed_at desc, follower_id)` — the list is sorted by `followed_at`, filtered by
-`status`, and the cursor needs a tie-breaker. The same shape for the other direction:
-`(follower_id, status, followed_at desc, target_id)`.
+`(target_id, status, followed_at desc)` — filtered by `status`, sorted by `followed_at`. The same shape for the
+other direction: `(follower_id, status, followed_at desc)`.
 
-Equal `followed_at` is real here: going public approves every pending request in **one statement**, and in
-Postgres `now()` is the same for the whole transaction ✔ (MySQL `NOW(6)` is fixed per statement). The list sorts by `(followed_at, username)` and
-the cursor carries both.
+Equal `followed_at` is real here: going public approves every pending request in **one statement**, and
+✔ Postgres `now()` is the same for the whole transaction, ✔ MySQL `NOW(6)` for the whole statement. The
+contract breaks ties by username, and the test pages through such a tie. The username lives in `users`, so
+the index cannot give that order: the DB sorts the rows within a tie (cheap — ties are short). A tie-break
+by the follower's id would come straight from the index; the contract chose a readable order instead.
 
 ## 3. Idempotent follow, without a race
 
@@ -45,6 +46,9 @@ with itself (two taps on the button → a duplicate key → 500). Let the unique
 - **MySQL**: `INSERT IGNORE` (it also turns other errors into warnings — be careful) or
   `INSERT … ON DUPLICATE KEY UPDATE follower_id = follower_id` and look at the affected rows ✔: 1 — inserted,
   0 — already there and unchanged, 2 — an existing row was updated (if the `UPDATE` part changes something).
+  ✔ Only without the `CLIENT_FOUND_ROWS` connection flag: with it, "already there" also reports 1, the same as an
+  insert. Some drivers set it by default (Connector/J does unless `useAffectedRows=true`) — check yours, or re-read
+  the row.
 - **Mongo** ✔: `updateOne({follower, target}, {$setOnInsert: …}, {upsert: true})` and look at `upsertedId`
   (`null` when the relation already existed).
 
@@ -71,8 +75,9 @@ What a block does, and how the tests catch each part:
 - hides posts in **both** directions: the blocker does not see the blocked user's posts either;
 - unblocking removes the block row only; the follows are gone for good.
 
-Searching "is there a block between X and Y in either direction" needs both `(blocker_id, blocked_id)`
-(the primary key) and `(blocked_id, blocker_id)`.
+"Is there a block between X and Y in either direction" is two point lookups, and the primary key
+`(blocker_id, blocked_id)` serves both. The reverse index `(blocked_id, blocker_id)` is for "everyone who
+has blocked me" — the set you load to filter feeds and lists (section 6).
 
 ## 6. Visibility depends on the viewer
 
@@ -111,14 +116,15 @@ Hashtag counters count public authors only, whoever asks. A counter that depends
 cached and leaks information: "the tag has 5 posts, I see 3" tells you someone private uses it.
 
 Followers count: `count(*)` over the index is fine at stage 1. A stored counter is the usual answer at
-scale, and then every event that changes it must update it: follow, unfollow, approve, block, going public,
-**a follower being deleted and restored**. The tests check deleted and restored followers for that reason.
+scale, and then every event that changes it must update it: follow, unfollow, approve, the target removing a
+follower, a block, going public, **a follower or followee being deleted and restored**. The tests check deleted and restored followers for that reason.
 
 ## 8. 403 or 404
 
 - A **hidden** user (deleted, or has blocked you) → 404: they do not exist for you.
 - A **private** user you do not follow → 403 `private` for their posts, stats and lists: the profile itself
   is visible (the app shows "This account is private"), so pretending it does not exist would be a lie.
+- A user **you** have blocked → 200 with nothing in it: the profile is there, none of the posts are visible.
 - A single **post** you may not see → 404, whatever the reason: a post id alone should not tell you whose it is.
 
 ## 9. Friends of friends
@@ -126,17 +132,18 @@ scale, and then every event that changes it must update it: follow, unfollow, ap
 Suggestions: accounts followed by the people I follow, ranked by how many of them.
 
 ```sql
-SELECT c.id, count(*) AS mutual
-FROM follows a                                   -- me → friend
-JOIN follows b ON b.follower_id = a.target_id    -- friend → candidate
-WHERE a.follower_id = :v AND a.status = 'following' AND b.status = 'following'
+SELECT c.id, c.username, count(*) AS mutual
+FROM follows a                                                          -- me → friend
+JOIN users f   ON f.id = a.target_id AND f.deleted_at IS NULL
+JOIN follows b ON b.follower_id = a.target_id AND b.status = 'following'  -- friend → candidate
+JOIN users c   ON c.id = b.target_id AND c.deleted_at IS NULL
+WHERE a.follower_id = :v AND a.status = 'following'
   AND c.id <> :v
-  AND NOT EXISTS (/* I already follow or requested */)
-  AND NOT EXISTS (/* a block either way */)
-GROUP BY c.id ORDER BY mutual DESC, lower(c.username) LIMIT 10
+  AND NOT EXISTS (SELECT 1 FROM follows x WHERE x.follower_id = :v AND x.target_id = c.id)  -- follow or request
+  AND NOT EXISTS (SELECT 1 FROM blocks k WHERE (k.blocker_id = :v AND k.blocked_id = c.id)
+                                          OR (k.blocker_id = c.id AND k.blocked_id = :v))
+GROUP BY c.id, c.username ORDER BY mutual DESC, lower(c.username) LIMIT 10
 ```
-
-(plus joins to `users` that drop deleted friends and deleted candidates — both are tested).
 
 - The middle of this join is "everyone my friends follow". 300 friends × 500 follows each is 150,000 rows to
   group for 10 answers. It is the classic query that is fast in a demo and slow in production; stage 2 will

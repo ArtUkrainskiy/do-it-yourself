@@ -26,6 +26,7 @@ HTTP 200
 [Asserts]
 jsonpath "$.items[*].code" contains "zz"
 jsonpath "$.items[0].name" == "Arabic"
+jsonpath "$.items[6].name" == "Esperanto"
 
 PUT {{host}}/languages/zzz
 {

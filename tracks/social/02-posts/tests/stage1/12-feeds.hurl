@@ -25,19 +25,19 @@ a2: jsonpath "$.id"
 
 # three posts with exactly the same created_at
 POST {{host}}/users/f{{run}}_a/posts
-{ "text": "tie #feed{{run}}", "media": [{"kind": "photo", "url": "https://cdn.example.com/p.jpg", "width": 1080, "height": 1080}], "created_at": "2022-01-03T10:00:00.000Z" }
+{ "text": "tie #feed{{run}} #tie{{run}}", "media": [{"kind": "photo", "url": "https://cdn.example.com/p.jpg", "width": 1080, "height": 1080}], "created_at": "2022-01-03T10:00:00.000Z" }
 HTTP 201
 [Captures]
 a3: jsonpath "$.id"
 
 POST {{host}}/users/f{{run}}_a/posts
-{ "text": "tie", "media": [{"kind": "photo", "url": "https://cdn.example.com/p.jpg", "width": 1080, "height": 1080}], "created_at": "2022-01-03T10:00:00.000Z" }
+{ "text": "tie #tie{{run}}", "media": [{"kind": "photo", "url": "https://cdn.example.com/p.jpg", "width": 1080, "height": 1080}], "created_at": "2022-01-03T10:00:00.000Z" }
 HTTP 201
 [Captures]
 a4: jsonpath "$.id"
 
 POST {{host}}/users/f{{run}}_a/posts
-{ "text": "tie", "media": [{"kind": "photo", "url": "https://cdn.example.com/p.jpg", "width": 1080, "height": 1080}], "created_at": "2022-01-03T10:00:00.000Z" }
+{ "text": "tie #tie{{run}}", "media": [{"kind": "photo", "url": "https://cdn.example.com/p.jpg", "width": 1080, "height": 1080}], "created_at": "2022-01-03T10:00:00.000Z" }
 HTTP 201
 [Captures]
 a5: jsonpath "$.id"
@@ -147,6 +147,29 @@ HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1
 jsonpath "$.items[0].id" == "{{a1}}"
+jsonpath "$.next_cursor" == null
+
+# the hashtag feed over three equal created_at: pages of 2, nobody lost or repeated
+GET {{host}}/hashtags/tie{{run}}/posts
+[Query]
+limit: 2
+HTTP 200
+[Captures]
+t1: jsonpath "$.items[0].id"
+t2: jsonpath "$.items[1].id"
+tc: jsonpath "$.next_cursor"
+[Asserts]
+jsonpath "$.items" count == 2
+
+GET {{host}}/hashtags/tie{{run}}/posts
+[Query]
+limit: 2
+cursor: {{tc}}
+HTTP 200
+[Asserts]
+jsonpath "$.items" count == 1
+jsonpath "$.items[0].id" != "{{t1}}"
+jsonpath "$.items[0].id" != "{{t2}}"
 jsonpath "$.next_cursor" == null
 
 # an unknown tag is an empty page, not a 404

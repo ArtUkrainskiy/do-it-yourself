@@ -29,19 +29,19 @@ POST {{host}}/users
 HTTP 201
 
 POST {{host}}/users/v{{run}}_pub/posts
-{ "text": "pub #v{{run}}", "media": [{"kind": "photo", "url": "https://cdn.example.com/p.jpg", "width": 1080, "height": 1080}], "created_at": "2024-06-01T10:00:00.000Z" }
+{ "text": "pub #v{{run}} #w{{run}}", "media": [{"kind": "photo", "url": "https://cdn.example.com/p.jpg", "width": 1080, "height": 1080}], "created_at": "2024-06-01T10:00:00.000Z" }
 HTTP 201
 [Captures]
 p1: jsonpath "$.id"
 
 POST {{host}}/users/v{{run}}_priv/posts
-{ "text": "priv one #v{{run}}", "media": [{"kind": "photo", "url": "https://cdn.example.com/p.jpg", "width": 1080, "height": 1080}], "created_at": "2024-06-02T10:00:00.000Z" }
+{ "text": "priv one #v{{run}} #x{{run}}", "media": [{"kind": "photo", "url": "https://cdn.example.com/p.jpg", "width": 1080, "height": 1080}], "created_at": "2024-06-02T10:00:00.000Z" }
 HTTP 201
 [Captures]
 q1: jsonpath "$.id"
 
 POST {{host}}/users/v{{run}}_priv/posts
-{ "text": "priv two #v{{run}}", "media": [{"kind": "photo", "url": "https://cdn.example.com/p.jpg", "width": 1080, "height": 1080}], "created_at": "2024-06-03T10:00:00.000Z" }
+{ "text": "priv two #v{{run}} #w{{run}}", "media": [{"kind": "photo", "url": "https://cdn.example.com/p.jpg", "width": 1080, "height": 1080}], "created_at": "2024-06-03T10:00:00.000Z" }
 HTTP 201
 [Captures]
 q2: jsonpath "$.id"
@@ -139,6 +139,47 @@ HTTP 200
 [Asserts]
 jsonpath "$.posts" == 2
 
+GET {{host}}/users/v{{run}}_priv/stats
+X-Viewer: v{{run}}_out
+[Query]
+from: 2024-06-01
+to: 2024-06-30
+HTTP 403
+
+GET {{host}}/users/v{{run}}_priv/stats
+X-Viewer: v{{run}}_pend
+[Query]
+from: 2024-06-01
+to: 2024-06-30
+HTTP 403
+
+# pub blocked blk: for blk, pub is hidden (404); for pub, blk exists but shows nothing (200, empty)
+GET {{host}}/users/v{{run}}_pub/stats
+X-Viewer: v{{run}}_blk
+[Query]
+from: 2024-06-01
+to: 2024-06-30
+HTTP 404
+
+GET {{host}}/users/v{{run}}_pub/posts
+X-Viewer: v{{run}}_blk
+HTTP 404
+
+GET {{host}}/users/v{{run}}_blk/posts
+X-Viewer: v{{run}}_pub
+HTTP 200
+[Asserts]
+jsonpath "$.items" count == 0
+
+GET {{host}}/users/v{{run}}_blk/stats
+X-Viewer: v{{run}}_pub
+[Query]
+from: 2024-06-01
+to: 2024-06-30
+HTTP 200
+[Asserts]
+jsonpath "$.posts" == 0
+
 # ── the hashtag feed depends on the viewer ──
 GET {{host}}/hashtags/v{{run}}/posts
 HTTP 200
@@ -146,6 +187,25 @@ HTTP 200
 jsonpath "$.items" count == 2
 jsonpath "$.items[0].id" == "{{b1}}"
 jsonpath "$.items[1].id" == "{{p1}}"
+
+# hidden posts between pages must not shorten a page or end the feed early
+GET {{host}}/hashtags/v{{run}}/posts
+[Query]
+limit: 1
+HTTP 200
+[Captures]
+h1: jsonpath "$.next_cursor"
+[Asserts]
+jsonpath "$.items[0].id" == "{{b1}}"
+
+GET {{host}}/hashtags/v{{run}}/posts
+[Query]
+limit: 1
+cursor: {{h1}}
+HTTP 200
+[Asserts]
+jsonpath "$.items" count == 1
+jsonpath "$.items[0].id" == "{{p1}}"
 
 GET {{host}}/hashtags/v{{run}}/posts
 X-Viewer: v{{run}}_fol
@@ -229,6 +289,33 @@ jsonpath "$.items" count == 2
 jsonpath "$.items[0].id" == "{{b1}}"
 jsonpath "$.items[1].id" == "{{p1}}"
 
+GET {{host}}/posts
+X-Viewer: v{{run}}_blk
+[Query]
+tags: v{{run}}
+HTTP 200
+[Asserts]
+jsonpath "$.items" count == 1
+jsonpath "$.items[0].id" == "{{b1}}"
+
+GET {{host}}/hashtag-digest
+[Query]
+tags: v{{run}}
+HTTP 200
+[Asserts]
+jsonpath "$.items[0].posts" count == 2
+jsonpath "$.items[0].posts[0].id" == "{{b1}}"
+jsonpath "$.items[0].posts[1].id" == "{{p1}}"
+
+GET {{host}}/hashtag-digest
+X-Viewer: v{{run}}_pub
+[Query]
+tags: v{{run}}
+HTTP 200
+[Asserts]
+jsonpath "$.items[0].posts" count == 1
+jsonpath "$.items[0].posts[0].id" == "{{p1}}"
+
 GET {{host}}/hashtag-digest
 X-Viewer: v{{run}}_fol
 [Query]
@@ -267,6 +354,27 @@ prefix: v{{run}}
 HTTP 200
 [Asserts]
 jsonpath "$.items[0].post_count" == 2
+
+# the newest post with this tag is private: last_post_at ignores it
+GET {{host}}/hashtags/w{{run}}
+X-Viewer: v{{run}}_fol
+HTTP 200
+[Asserts]
+jsonpath "$.post_count" == 1
+jsonpath "$.last_post_at" == "2024-06-01T10:00:00.000Z"
+
+# a tag only private authors use does not exist, even for their followers
+GET {{host}}/hashtags/x{{run}}
+X-Viewer: v{{run}}_fol
+HTTP 404
+
+GET {{host}}/hashtags
+X-Viewer: v{{run}}_fol
+[Query]
+prefix: x{{run}}
+HTTP 200
+[Asserts]
+jsonpath "$.items" count == 0
 
 # ── a follow ends, the content closes ──
 DELETE {{host}}/users/v{{run}}_priv/followers/v{{run}}_fol

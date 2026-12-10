@@ -205,6 +205,31 @@ jsonpath "$.items" count == 2
 jsonpath "$.items[0].id" == "{{s2}}"
 jsonpath "$.items[1].id" == "{{s1}}"
 
+# the country is the author's current one, not the one at the time of posting
+PATCH {{host}}/users/s{{run}}_fr
+{ "country": "DE" }
+HTTP 200
+
+GET {{host}}/posts
+[Query]
+tags: s{{run}}
+country: FR
+HTTP 200
+[Asserts]
+jsonpath "$.items" count == 0
+
+GET {{host}}/posts
+[Query]
+tags: s{{run}}
+country: DE
+HTTP 200
+[Asserts]
+jsonpath "$.items" count == 4
+
+PATCH {{host}}/users/s{{run}}_fr
+{ "country": "FR" }
+HTTP 200
+
 # the post has at least one video
 GET {{host}}/posts
 [Query]
@@ -286,6 +311,41 @@ HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1
 jsonpath "$.items[0].id" == "{{s1}}"
+jsonpath "$.next_cursor" == null
+
+# pagination over three equal created_at: nobody lost or repeated
+POST {{host}}/users/s{{run}}_de/posts
+{ "text": "same instant #st{{run}}", "media": [{"kind": "photo", "url": "https://cdn.example.com/p.jpg", "width": 1080, "height": 1080}], "created_at": "2023-04-01T10:00:00.000Z" }
+HTTP 201
+
+POST {{host}}/users/s{{run}}_de/posts
+{ "text": "same instant #st{{run}}", "media": [{"kind": "photo", "url": "https://cdn.example.com/p.jpg", "width": 1080, "height": 1080}], "created_at": "2023-04-01T10:00:00.000Z" }
+HTTP 201
+
+POST {{host}}/users/s{{run}}_de/posts
+{ "text": "same instant #st{{run}}", "media": [{"kind": "photo", "url": "https://cdn.example.com/p.jpg", "width": 1080, "height": 1080}], "created_at": "2023-04-01T10:00:00.000Z" }
+HTTP 201
+
+GET {{host}}/posts
+[Query]
+tags: st{{run}}
+limit: 2
+HTTP 200
+[Captures]
+e1: jsonpath "$.items[0].id"
+e2: jsonpath "$.items[1].id"
+ec: jsonpath "$.next_cursor"
+
+GET {{host}}/posts
+[Query]
+tags: st{{run}}
+limit: 2
+cursor: {{ec}}
+HTTP 200
+[Asserts]
+jsonpath "$.items" count == 1
+jsonpath "$.items[0].id" != "{{e1}}"
+jsonpath "$.items[0].id" != "{{e2}}"
 jsonpath "$.next_cursor" == null
 
 # the deleted author is back — so is the post

@@ -154,6 +154,35 @@ HTTP 200
 [Asserts]
 jsonpath "$.items" count == 0
 
+# r2 and r3 may now share followed_at: ties go by username desc, and the cursor must not lose or repeat anyone
+GET {{host}}/users/q{{run}}_p/followers
+[Query]
+limit: 1
+HTTP 200
+[Captures]
+c1: jsonpath "$.next_cursor"
+[Asserts]
+jsonpath "$.items[0].username" == "q{{run}}_r3"
+
+GET {{host}}/users/q{{run}}_p/followers
+[Query]
+limit: 1
+cursor: {{c1}}
+HTTP 200
+[Captures]
+c2: jsonpath "$.next_cursor"
+[Asserts]
+jsonpath "$.items[0].username" == "q{{run}}_r2"
+
+GET {{host}}/users/q{{run}}_p/followers
+[Query]
+limit: 1
+cursor: {{c2}}
+HTTP 200
+[Asserts]
+jsonpath "$.items[0].username" == "q{{run}}_r1"
+jsonpath "$.next_cursor" == null
+
 # public → private: the followers stay, new follows are requests again
 PATCH {{host}}/users/q{{run}}_p
 { "is_private": true }

@@ -14,27 +14,31 @@ info:
     - Request and response bodies are JSON. Unknown fields in requests are ignored.
     - Timestamps are RFC 3339 in UTC with millisecond precision (`2026-11-26T10:00:00.123Z`);
       dates without time are `YYYY-MM-DD`. "Day" and "week" are UTC days and ISO weeks (Monday first).
-    - Errors: `validation` → 422 (with `fields`), `not_found` → 404.
+    - Errors: `validation` → 422 (with `fields`), `not_found` → 404. A request answered with 4xx changes nothing.
+      Keys of `fields` for media errors start with `media` (e.g. `media` or `media[0].duration_ms`).
     - No authentication: the author is in the path.
 
     **Visibility.** A post is *visible* while its author is not deleted. Posts of a deleted user
-    disappear everywhere — `GET /posts/{id}`, feeds, search, hashtag counters, autocomplete, digest —
-    and come back as they were when the user is restored. Nothing about the posts changes on deletion.
+    disappear everywhere — `GET`, `PATCH` and `DELETE /posts/{id}` answer 404, feeds, search, hashtag counters,
+    `last_post_at`, autocomplete, digest — and come back as they were when the user is restored.
+    Nothing about the posts changes on deletion. Author data in a post (`author`, the country in search) is
+    always the author's current profile.
 
     **Hashtags** are extracted from the post text by the server (the client does not send them):
-    - a hashtag starts with `#` that is at the start of the text or right after a character
-      that is not a letter, digit or `_`;
-    - then come 1–50 characters, each a letter (any alphabet), a digit or `_`; the tag ends at the first
-      other character. A run longer than 50 characters is not a hashtag;
-    - at least one letter is required: `#2024` is not a hashtag;
-    - the tag is stored in lower case (`#Coffee` → `coffee`, `#КОФЕ` → `кофе`). Nothing else is normalised:
-      `café` and `cafe` are **different** tags;
-    - a post's `hashtags` are unique, in order of first appearance; at most 30 per post.
+    - *tag characters* are Unicode letters and marks (categories L, M — so `#नमस्ते` is whole), decimal
+      digits (Nd) and `_`;
+    - a hashtag starts with `#` at the start of the text or right after a character that is not a tag character;
+    - then come 1–50 tag characters (counted in code points); the tag ends at the first other character.
+      A run longer than 50 is not a hashtag;
+    - at least one letter (L) is required: `#2024` is not a hashtag;
+    - the tag is stored in lower case (`#Coffee` → `coffee`, `#КОФЕ` → `кофе`; the tests use only letters with an
+      unambiguous lower case). Nothing else is normalised: `café` and `cafe` are **different** tags;
+    - a post's `hashtags` are unique, in order of first appearance. More than 30 unique tags → 422 on `text`.
 
     Examples: `"#Coffee time at the #coffee-shop"` → `[coffee]`; `"a#b ##double #c++"` → `[double, c]`;
-    `"#Café vs #cafe"` → `[café, cafe]`.
+    `"#a#b"` → `[a]`; `"#Café vs #cafe"` → `[café, cafe]`.
 
-    **Feeds and search** are sorted by `created_at` desc, then `id` desc, and paginated with a cursor
+    **Feeds and search** are sorted by `created_at` desc, then by `id` in a fixed order of your choice, and paginated with a cursor
     (as `GET /users` in lab 01): a new post must not shift the page being read, and posts with the same
     `created_at` are neither lost nor repeated between pages.
 
@@ -55,7 +59,8 @@ paths:
       summary: Publish a post.
       description: |
         `created_at` may be given when posts are imported from the old app: it must not be in the future
-        and not earlier than `2010-01-01T00:00:00Z`. Without it — the current time.
+        and not earlier than `2010-01-01T00:00:00Z` (allowed itself). Without it — the current time.
+        Digits after milliseconds are truncated.
         The author does not exist or is deleted → 404. A failed request creates nothing.
       requestBody:
         required: true
@@ -68,7 +73,7 @@ paths:
         "422": { $ref: "#/components/responses/Validation" }
     get:
       tags: [posts]
-      summary: The author's feed — their posts, newest first.
+      summary: The author's feed — their posts, newest first. Unknown or deleted author → 404.
       parameters:
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Cursor"
@@ -124,15 +129,18 @@ paths:
         - name: q
           in: query
           description: |
-            A substring of the text, case-insensitive, 2–100 characters. Literal: `%` and `_` are ordinary characters.
+            A substring of the text, 2–100 characters. Case-insensitive (both sides lower-cased, as for hashtags),
+            otherwise exact: `cafe` does not match `café`. Literal: `%`, `_`, `.` are ordinary characters.
           schema: { type: string, minLength: 2, maxLength: 100 }
         - name: tags
           in: query
-          description: Comma-separated hashtags without `#`, case-insensitive, 1–10 of them.
+          description: |
+            Comma-separated hashtags without `#`, case-insensitive; empty elements and duplicates are dropped,
+            then 1–10 must remain. A value that is not a valid tag simply matches nothing.
           schema: { type: string, example: "coffee,berlin" }
         - name: tags_mode
           in: query
-          description: "`all` — the post has every tag (default); `any` — at least one of them."
+          description: "`all` — the post has every tag (default); `any` — at least one of them. Ignored without `tags`."
           schema: { type: string, enum: [all, any], default: all }
         - name: author
           in: query
@@ -152,7 +160,7 @@ paths:
           schema: { type: string, format: date-time }
         - name: to
           in: query
-          description: "`created_at < to` (RFC 3339)."
+          description: "`created_at < to` (RFC 3339). `from >= to` gives an empty page."
           schema: { type: string, format: date-time }
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Cursor"
@@ -165,7 +173,8 @@ paths:
       tags: [hashtags]
       summary: Hashtag autocomplete.
       description: |
-        Hashtags that start with `prefix` and have at least one visible post.
+        Hashtags that start with `prefix` and have at least one visible post (a prefix with characters that
+        cannot be in a tag, like `#` or `%`, finds nothing).
         Sorted by `post_count` desc, then `tag` asc.
       parameters:
         - name: prefix
@@ -200,7 +209,7 @@ paths:
       - $ref: "#/components/parameters/Tag"
     get:
       tags: [hashtags]
-      description: A hashtag exists while at least one visible post has it; otherwise 404.
+      description: 404 if no visible post has this tag.
       responses:
         "200":
           description: OK
@@ -233,14 +242,15 @@ paths:
       tags: [hashtags]
       summary: For each requested hashtag — its counter and its latest posts.
       description: |
-        `items` follow the order of `tags` in the request (case-insensitive; duplicates are dropped).
+        `items` follow the order of `tags` in the request. Tags are lower-cased; a duplicate is dropped and the item
+        keeps the position of the first occurrence (`z,X,y,x` → `z, x, y`).
         A tag without visible posts is still included: `post_count: 0`, `posts: []`.
         `posts` are the latest `per_tag` visible posts with this tag (`created_at` desc, `id` desc).
       parameters:
         - name: tags
           in: query
           required: true
-          description: Comma-separated, 1–20 tags.
+          description: Comma-separated, 1–20 tags after dropping empty elements and duplicates.
           schema: { type: string }
         - name: per_tag
           in: query
@@ -287,7 +297,7 @@ paths:
         - name: to
           in: query
           required: true
-          description: "`to >= from`, the period is at most 366 days."
+          description: "`to >= from`; at most 366 days counting both ends (`to - from <= 365` days)."
           schema: { type: string, format: date }
       responses:
         "200":
@@ -340,7 +350,7 @@ components:
     PostText:
       type: string
       maxLength: 2200
-      description: May be empty. Length is counted in characters (code points), not bytes.
+      description: May be empty, not null. Length is counted in code points, not bytes or UTF-16 units (`😀` is 1).
     Media:
       type: object
       required: [kind, url, width, height]
@@ -353,7 +363,7 @@ components:
           type: [integer, "null"]
           minimum: 1
           maximum: 600000
-          description: Required for `video`; must be absent or null for `photo`.
+          description: Required for `video` (null → 422); must be absent or null for `photo`.
         alt: { type: [string, "null"], maxLength: 300, description: alternative text }
     MediaList:
       type: array

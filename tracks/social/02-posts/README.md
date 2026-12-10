@@ -59,7 +59,7 @@ through `POST /users`.
 
 | Stage | What is checked | Status |
 |---|---|---|
-| 1 — Correctness | the contract (~190 requests, 6 steps) | ready: `./poly check` |
+| 1 — Correctness | the contract (~210 requests, 6 steps) | ready: `./poly check` |
 | 2 — Volume | 5M posts with skew: celebrities, viral hashtags, years of history. Same queries, now with EXPLAIN in hand | planned |
 
 ## Useful commands
