@@ -1,0 +1,28 @@
+# Steps of the lab: `./poly check` walks them in order and stops at the first red one.
+# Format: see tracks/social/01-profiles/lab.yaml.
+title: Follows, private accounts, blocks
+steps:
+  - id: follow
+    title: Follow and unfollow
+    goal: X-Viewer, follow a public or private account, idempotency, who may remove a relation, counters without deleted users.
+    tests: 10-follow
+  - id: requests
+    title: Follow requests
+    goal: Pending requests of a private account, approve and decline; going public approves everything at once.
+    tests: 11-requests
+  - id: lists
+    title: Followers and following
+    goal: Lists newest first with a cursor; a private account's lists are closed to outsiders; deleted users are not listed.
+    tests: 12-lists
+  - id: blocks
+    title: Blocks
+    goal: A block cuts follows and requests both ways and hides the blocker; unblocking does not restore anything.
+    tests: 13-blocks
+  - id: visibility
+    title: Who sees which posts
+    goal: Every post endpoint of lab 02 now depends on the viewer; hashtag counters count public authors only.
+    tests: 14-visibility
+  - id: discovery
+    title: Friends of friends
+    goal: Follow suggestions ranked by mutual follows, and "followed by people you follow".
+    tests: 15-discovery

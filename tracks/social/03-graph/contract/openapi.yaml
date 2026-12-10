@@ -1,0 +1,415 @@
+openapi: 3.1.0
+info:
+  title: Kadr API — lab 03 (follows, private accounts, blocks)
+  version: 1.0.0
+  description: |
+    The social graph: follows, follow requests to private accounts, blocks, follower lists,
+    "followed by people you follow", follow suggestions — and what all of it does to the visibility of posts.
+
+    **The contracts of labs 01 and 02 still apply**; this file adds endpoints and changes a few rules
+    (marked **changed** below). The lab 01 and lab 02 tests keep passing: their users are public
+    and their requests are anonymous.
+
+    ## Who is asking: `X-Viewer`
+
+    There is still no login. The API gateway puts the username of the caller into the `X-Viewer` header
+    (case-insensitive). Without the header the request is **anonymous**.
+    - Endpoints marked *viewer required* answer **401** `unauthorized` without the header.
+    - An `X-Viewer` that is unknown or deleted → **401** everywhere.
+
+    ## Relations
+
+    A follow goes from a *follower* to a *target* and is in one of the states:
+    `requested` (the target is private and has not decided yet) or `following`.
+    - Following a public account → `following` at once. A private one → `requested`.
+    - The target approves (`following`) or declines (the request disappears). The follower can cancel a request
+      or unfollow; the target can remove a follower — all by deleting the relation.
+    - **Private → public**: all pending requests become `following` at that moment.
+      Public → private: existing followers stay.
+    - A block (from a *blocker* to a *blocked* user) removes the follows and requests **in both directions**.
+      Unblocking does not bring them back.
+
+    ## Visibility (**changed**)
+
+    For a viewer V, user A is **hidden** if A is deleted or A has blocked V. A hidden user looks like a user
+    that does not exist: 404 for the profile, the posts, the lists, a follow attempt.
+    (Users that V has blocked are *not* hidden from V.)
+
+    A post of author A is **visible to V** if A is not deleted, there is **no block between A and V in either
+    direction**, and at least one holds: A is public; A is V; V follows A (`following`, not `requested`).
+    An anonymous viewer sees only posts of public authors.
+
+    This rule now applies to every post endpoint of lab 02: `GET /posts/{id}` (404 if not visible),
+    the author feed, the hashtag feed, search and the digest's `posts`.
+    - The author feed and the author stats of a private account that V may not see → **403** `private`
+      (the account exists, its content is closed).
+    - **Hashtag counters** (`/hashtags/{tag}`, autocomplete, the digest's `post_count`) count only posts of
+      **public** authors that are not deleted. They are the same for every viewer.
+    - People search (`GET /users`) ignores blocks and privacy in this lab.
+
+    ## Errors
+
+    `unauthorized` → 401, `forbidden` → 403 (acting on someone else's data), `private` → 403 (closed content),
+    `not_found` → 404, `blocked` → 409 (V tries to follow someone V has blocked), `validation` → 422.
+
+servers:
+  - url: http://localhost:8080
+
+tags:
+  - name: profile
+  - name: follows
+  - name: blocks
+  - name: discovery
+
+paths:
+  /users/{username}:
+    parameters:
+      - $ref: "#/components/parameters/Username"
+      - $ref: "#/components/parameters/ViewerOptional"
+    get:
+      tags: [profile]
+      summary: "**Changed**: the profile now has `is_private` and the counters; hidden users → 404."
+      description: |
+        `followers_count` / `following_count` count `following` relations only (not requests) with users
+        that are not deleted. A private profile itself is visible to everyone (only its content is closed).
+      responses:
+        "200":
+          description: The lab 01 user plus the fields below
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProfileAdditions" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [profile]
+      summary: "**Changed**: `is_private` (boolean) can be set. Turning it off approves all pending requests."
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                is_private: { type: boolean }
+      responses:
+        "200": { description: The updated user, as in GET }
+        "422": { $ref: "#/components/responses/Validation" }
+
+  /users/{username}/followers:
+    parameters:
+      - $ref: "#/components/parameters/Username"
+    post:
+      tags: [follows]
+      summary: The viewer follows `username` (viewer required).
+      description: |
+        - public target → **201** `following`; private target → **202** `requested`;
+        - the relation already exists → **200** with its current status (nothing changes);
+        - following yourself → 422; the target is hidden from the viewer → 404;
+        - the viewer has blocked the target → 409 `blocked`.
+      parameters:
+        - $ref: "#/components/parameters/Viewer"
+      responses:
+        "201": { $ref: "#/components/responses/FollowStatus" }
+        "202": { $ref: "#/components/responses/FollowStatus" }
+        "200": { $ref: "#/components/responses/FollowStatus" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Validation" }
+    get:
+      tags: [follows]
+      summary: Followers of `username` (`following` only), most recent follow first.
+      description: |
+        A private account's list is open only to the account itself and its followers, otherwise 403 `private`.
+        Deleted users are not listed. Sorted by `followed_at` desc, then username; cursor pagination.
+      parameters:
+        - $ref: "#/components/parameters/ViewerOptional"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200": { $ref: "#/components/responses/UserPage" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /users/{username}/followers/{follower}:
+    parameters:
+      - $ref: "#/components/parameters/Username"
+      - name: follower
+        in: path
+        required: true
+        schema: { type: string }
+      - $ref: "#/components/parameters/Viewer"
+    delete:
+      tags: [follows]
+      summary: Remove the relation follower → username, in any state (viewer required).
+      description: |
+        Unfollow or cancel a request (the viewer is `follower`), or remove a follower / decline
+        (the viewer is `username`). Anyone else → 403. No relation → 404.
+      responses:
+        "204": { description: Removed }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /users/{username}/following:
+    parameters:
+      - $ref: "#/components/parameters/Username"
+      - $ref: "#/components/parameters/ViewerOptional"
+      - $ref: "#/components/parameters/Limit"
+      - $ref: "#/components/parameters/Cursor"
+    get:
+      tags: [follows]
+      summary: Whom `username` follows. Same rules as the followers list.
+      responses:
+        "200": { $ref: "#/components/responses/UserPage" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /users/{username}/follow-requests:
+    parameters:
+      - $ref: "#/components/parameters/Username"
+      - $ref: "#/components/parameters/Viewer"
+      - $ref: "#/components/parameters/Limit"
+      - $ref: "#/components/parameters/Cursor"
+    get:
+      tags: [follows]
+      summary: Pending requests to `username`, newest first (viewer required, only the account itself, else 403).
+      description: Requests from deleted users are not listed. Items carry `requested_at` instead of `followed_at`.
+      responses:
+        "200": { $ref: "#/components/responses/UserPage" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /users/{username}/follow-requests/{requester}/approve:
+    parameters:
+      - $ref: "#/components/parameters/Username"
+      - { name: requester, in: path, required: true, schema: { type: string } }
+      - $ref: "#/components/parameters/Viewer"
+    post:
+      tags: [follows]
+      summary: Approve a pending request (viewer = username, else 403). No pending request → 404.
+      responses:
+        "200": { $ref: "#/components/responses/FollowStatus" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /users/{username}/follow-requests/{requester}/decline:
+    parameters:
+      - $ref: "#/components/parameters/Username"
+      - { name: requester, in: path, required: true, schema: { type: string } }
+      - $ref: "#/components/parameters/Viewer"
+    post:
+      tags: [follows]
+      summary: Decline a pending request (viewer = username, else 403). No pending request → 404.
+      responses:
+        "204": { description: Declined }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /users/{username}/blocks:
+    parameters:
+      - $ref: "#/components/parameters/Username"
+      - $ref: "#/components/parameters/Viewer"
+      - $ref: "#/components/parameters/Limit"
+      - $ref: "#/components/parameters/Cursor"
+    get:
+      tags: [blocks]
+      summary: Whom `username` has blocked, newest first (viewer = username, else 403). Items carry `blocked_at`.
+      responses:
+        "200": { $ref: "#/components/responses/UserPage" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /users/{username}/blocks/{blocked}:
+    parameters:
+      - $ref: "#/components/parameters/Username"
+      - { name: blocked, in: path, required: true, schema: { type: string } }
+      - $ref: "#/components/parameters/Viewer"
+    put:
+      tags: [blocks]
+      summary: Block (viewer = username, else 403). Idempotent. Removes follows and requests both ways.
+      description: Blocking yourself → 422. An unknown `blocked` → 404 (a user who blocked you can be blocked too).
+      responses:
+        "204": { description: Blocked }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/Validation" }
+    delete:
+      tags: [blocks]
+      summary: Unblock (viewer = username, else 403). Not blocked → 404. Follows are not restored.
+      responses:
+        "204": { description: Unblocked }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /users/{username}/relationship:
+    parameters:
+      - $ref: "#/components/parameters/Username"
+      - $ref: "#/components/parameters/Viewer"
+    get:
+      tags: [discovery]
+      summary: How the viewer and `username` are related (viewer required).
+      description: |
+        - `following` — viewer → username: `none`, `requested` or `following`;
+        - `followed_by` — username → viewer, the same values;
+        - `blocking` — the viewer has blocked username;
+        - `followed_by_following` — people **the viewer follows** who **follow username** ("Followed by anna, bob
+          and 12 others"): `count` and `sample` — up to 3 usernames, sorted case-insensitively. Deleted users are not counted.
+        Yourself → 422; username hidden from the viewer → 404.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Relationship" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/Validation" }
+
+  /users/{username}/suggestions:
+    parameters:
+      - $ref: "#/components/parameters/Username"
+      - $ref: "#/components/parameters/Viewer"
+      - name: limit
+        in: query
+        schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+    get:
+      tags: [discovery]
+      summary: Whom to follow — friends of friends (viewer = username, else 403).
+      description: |
+        Candidates are accounts **followed by the people the viewer follows** (`following` both hops). Excluded:
+        the viewer; accounts the viewer already follows or has requested; accounts with a block in either
+        direction; deleted accounts. Every candidate carries `mutual` — how many of the viewer's followees
+        follow it. Sorted by `mutual` desc, then username case-insensitively. No pagination: top `limit`.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [username, display_name, mutual]
+                      properties:
+                        username: { type: string }
+                        display_name: { type: string }
+                        mutual: { type: integer }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Validation" }
+
+components:
+  parameters:
+    Username:
+      name: username
+      in: path
+      required: true
+      description: case-insensitive
+      schema: { type: string }
+    Viewer:
+      name: X-Viewer
+      in: header
+      required: true
+      description: The caller's username, case-insensitive. Missing, unknown or deleted → 401.
+      schema: { type: string }
+    ViewerOptional:
+      name: X-Viewer
+      in: header
+      required: false
+      description: The caller's username. Without it — anonymous. Unknown or deleted → 401.
+      schema: { type: string }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+    Cursor:
+      name: cursor
+      in: query
+      description: "`next_cursor` from the previous page; opaque. A broken cursor → 422."
+      schema: { type: string }
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string, enum: [unauthorized, forbidden, private, not_found, blocked, validation] }
+            message: { type: string }
+            fields: { type: object, additionalProperties: { type: string } }
+    ProfileAdditions:
+      type: object
+      required: [is_private, followers_count, following_count]
+      properties:
+        is_private: { type: boolean, description: false for new users }
+        followers_count: { type: integer }
+        following_count: { type: integer }
+    FollowStatus:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [requested, following] }
+    UserItem:
+      type: object
+      required: [username, display_name]
+      properties:
+        username: { type: string }
+        display_name: { type: string }
+        followed_at: { type: string, format: date-time, description: in followers / following lists }
+        requested_at: { type: string, format: date-time, description: in follow requests }
+        blocked_at: { type: string, format: date-time, description: in the block list }
+    Relationship:
+      type: object
+      required: [following, followed_by, blocking, followed_by_following]
+      properties:
+        following: { type: string, enum: [none, requested, following] }
+        followed_by: { type: string, enum: [none, requested, following] }
+        blocking: { type: boolean }
+        followed_by_following:
+          type: object
+          required: [count, sample]
+          properties:
+            count: { type: integer }
+            sample: { type: array, maxItems: 3, items: { type: string } }
+
+  responses:
+    FollowStatus:
+      description: The state of the relation
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/FollowStatus" }
+    UserPage:
+      description: A page of users
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [items, next_cursor]
+            properties:
+              items: { type: array, items: { $ref: "#/components/schemas/UserItem" } }
+              next_cursor: { type: [string, "null"] }
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NotFound:
+      description: Not found, or hidden from the viewer
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Validation:
+      description: Validation error
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
