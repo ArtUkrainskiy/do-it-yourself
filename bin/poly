@@ -161,7 +161,9 @@ cmd_db() {
       local e c; e=$(need_engine) || exit 1; c=$(container_of "$e")
       case "$e" in
         postgres) docker exec -it "$c" psql -U polygon -d polygon ;;
-        mysql)    docker exec -it "$c" mysql -upolygon -ppolygon polygon ;;
+        # utf8mb4 explicitly: without a locale in the container the client falls back to latin1,
+        # and non-ASCII comparisons give wrong answers (josé = jose → 0 under ai_ci)
+        mysql)    docker exec -it "$c" mysql --default-character-set=utf8mb4 -upolygon -ppolygon polygon ;;
         mongo)    docker exec -it "$c" mongosh --quiet polygon ;;
       esac
       ;;

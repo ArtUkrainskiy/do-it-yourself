@@ -1,8 +1,9 @@
 # 02 — Posts and hashtags: walkthrough
 
 > Read this **after** the tests pass (or when you are well and truly stuck).
-> Draft status: the traps below are waiting for review and live testing on all three DBs.
-> The tests were checked against a reference implementation on PostgreSQL only.
+> Status: the tests pass on reference implementations for PostgreSQL 17, MySQL 8.4 and MongoDB 8.0, and
+> catch the typical mistakes (checked by breaking the references on purpose). The DB-specific claims marked ✔
+> were checked live on those versions (2026-12-10). Still waiting for the author's review.
 
 Each section names the decision the lab forces, the trap the tests check, and how the three DBs differ.
 
@@ -53,16 +54,21 @@ for all three DBs.
 The contract says only case is normalised. The tags themselves are already lower case, so compare them
 **exactly**.
 
-- **MySQL.** The default `utf8mb4_0900_ai_ci` is accent-insensitive: `café = cafe` is true. A
-  `PRIMARY KEY (tag, post_id)` then merges the two tags, the counters merge, and the tag feed shows
-  posts of both. The fix is a binary or accent-sensitive collation on the tag column:
-  `tag VARCHAR(50) COLLATE utf8mb4_bin` (or `utf8mb4_0900_as_cs`).
-- **Postgres.** The default collations are deterministic: `café ≠ cafe`. But `lower()` depends on the
-  database's `LC_CTYPE`: under `C`, `lower('КОФЕ')` stays `КОФЕ`. This polygon's image uses
+- **MySQL.** ✔ The default `utf8mb4_0900_ai_ci` is accent-insensitive: `café = cafe` is true. A
+  `PRIMARY KEY (tag, post_id)` then rejects the second tag of the post `#Café vs #cafe` — the reference
+  implementation with the default collation answered that request with a 500 on a duplicate key. Where it
+  does not crash, the counters and feeds of the two tags merge. The fix is a binary or accent-sensitive
+  collation on the tag column: `tag VARCHAR(50) COLLATE utf8mb4_bin` (or `utf8mb4_0900_as_cs`).
+  ✔ The same applies to **search**: `lower(text) LIKE '%cafe%'` under `ai_ci` finds `CAFÉ`, and the test checks
+  that it does not. Add `COLLATE utf8mb4_bin` to the comparison (both sides are already lower case).
+- **Postgres.** The default collations are deterministic: `café ≠ cafe`. ✔ But `lower()` depends on the
+  collation: under `C`, `lower('КОФЕ')` stays `КОФЕ`. This polygon's image uses
   `en_US.utf8`, so it works here — and that is exactly why it breaks on someone else's server.
   Lower-casing in the app avoids the question.
-- **Mongo.** Comparison is binary by default. It only breaks if you add a case-insensitive index
-  collation (`strength: 1` also ignores accents).
+- **Mongo.** Comparison is binary by default. ✔ It breaks if you add an index collation with `strength: 1`
+  (it ignores accents too: `cafe` after `café` is a duplicate key); `strength: 2` keeps accents and ignores case.
+  ✔ And do not lower-case in the pipeline: `$toLower` handles **ASCII only** — `$toLower: "КОФЕ Café"` gives
+  `"КОФЕ café"`.
 
 ## 4. Tags: link table or array; AND and ANY
 
@@ -103,13 +109,14 @@ creates three of them.
 - The cursor must carry both values, and the condition is a row comparison:
   `(created_at, id) < (:c, :id)`.
   - **Postgres** uses an index on `(created_at, id)` for the row comparison directly.
-  - **MySQL** historically did not use the index well for row constructors. Write it out:
-    `created_at < :c OR (created_at = :c AND id < :id)`, and check with `EXPLAIN`.
+  - **MySQL** ✔ (8.4) does not turn the row comparison into a range: it reads the index from the newest
+    entry and filters. With LIMIT 20 page one is instant, but a deep page read 48,580 index entries out of
+    50,000; the written-out form `created_at < :c OR (created_at = :c AND id < :id)` read 20.
   - **Mongo**: `{$or: [{created_at: {$lt: c}}, {created_at: c, _id: {$lt: id}}]}`, sorted by
     `{created_at: -1, _id: -1}`.
 - **Precision.** The cursor must hold the timestamp with the same precision as the DB, or the boundary
-  post is lost or repeated. MySQL `DATETIME` without `(3)`/`(6)` drops milliseconds; Mongo `Date` is
-  milliseconds; a cursor that formats PG's microseconds as milliseconds skips posts.
+  post is lost or repeated. ✔ MySQL `DATETIME` without `(3)`/`(6)` **rounds** to the second (`.700` → next
+  second, `23:59:59.7` → next day); ✔ Mongo `Date` keeps milliseconds and silently drops the rest; a cursor that formats PG's microseconds as milliseconds skips posts.
 - **Indexes.**
   - Author feed: `(author_id, created_at desc, id desc)`.
   - Hashtag feed: with `post_tags(tag, post_id)` the DB finds all posts of the tag, then sorts them.
@@ -120,12 +127,13 @@ creates three of them.
 ## 7. Search
 
 - **`q` is a substring**, not words. A B-tree does not help `LIKE '%…%'`.
-  - **Postgres**: `pg_trgm` and `GIN (lower(text) gin_trgm_ops)` support `LIKE`/`ILIKE` with a leading `%`
-    (for 3+ characters; for 2 characters the trigram index cannot help — the contract allows 2).
-  - **MySQL**: `FULLTEXT` is word-based, not substring; the `ngram` parser comes closer. Without it — a full scan.
+  - **Postgres** ✔: `pg_trgm` and `GIN (lower(text) gin_trgm_ops)` support `LIKE`/`ILIKE` with a leading `%`
+    for 3+ characters; for `'%co%'` the plan falls back to a sequential scan (the contract allows 2 characters).
+  - **MySQL** ✔: `FULLTEXT` is word-based, not substring: `AGAINST('offee')` finds nothing where
+    `LIKE '%offee%'` finds 515 rows. The `ngram` parser comes closer. Without it — a full scan.
   - **Mongo**: an unanchored `$regex` cannot use an index efficiently; a `text` index is word-based.
 - **Literal `q`.** Escape `%`, `_` and the escape character for `LIKE`; in Mongo, escape **every** regex
-  metacharacter (`.`, `*`, `(`…). An unescaped `.` is the classic one.
+  metacharacter (`.`, `*`, `(`…). An unescaped `.` is the classic one, and the test sends `q=y.in`.
 - **`from` with an offset.** `2023-03-02T03:00:00+03:00` is the same instant as `00:00Z`. Parse it
   as an instant. In a URL the `+` must be `%2B`, or it becomes a space.
 - **The range is half-open** `[from, to)`: consecutive ranges do not double-count the boundary.
@@ -134,17 +142,18 @@ creates three of them.
 
 ## 8. Author statistics
 
-- **Day and week in UTC.** `created_at::date` in Postgres uses the **session** `TimeZone`; so does
-  `DATE()` on a MySQL `TIMESTAMP`. If a driver or pool sets a local time zone, posts move to another day.
+- **Day and week in UTC.** ✔ `created_at::date` in Postgres uses the **session** `TimeZone`
+  (`2024-01-07T22:00Z` is 7 Jan in UTC, 8 Jan under `Europe/Moscow`); ✔ so does `DATE()` on a MySQL `TIMESTAMP`
+  (a `DATETIME` is not converted at all). If a driver or pool sets a local time zone, posts move to another day.
   Be explicit: `(created_at AT TIME ZONE 'UTC')::date` (PG); a `DATETIME` stored in UTC, or
   `CONVERT_TZ` (MySQL); `$dateTrunc` / `$dateToString` with `timezone: "UTC"` (Mongo). The test has two
   such posts: `01:00+03:00` on 6 Jan belongs to 5 Jan, and `01:00+03:00` on **Monday** 8 Jan is still
   **Sunday** 7 Jan in UTC — the previous week.
 - **Weeks start on Monday.**
-  - PG `date_trunc('week', …)` is ISO.
-  - MySQL `YEARWEEK()` and `WEEK()` default to mode 0 — weeks **starting on Sunday**. Use
+  - PG `date_trunc('week', …)` is ISO — but on a `timestamptz` it truncates in the session time zone too.
+  - ✔ MySQL `YEARWEEK()` and `WEEK()` default to mode 0 — weeks **starting on Sunday**. Use
     `date - INTERVAL WEEKDAY(date) DAY`.
-  - Mongo `$dateTrunc: {unit: "week", startOfWeek: "monday"}` (the default is Sunday).
+  - ✔ Mongo `$dateTrunc: {unit: "week", startOfWeek: "monday"}` (the default is Sunday).
 - **Empty weeks.** `GROUP BY` returns only weeks that have rows. Generate the series and `LEFT JOIN`:
   `generate_series` in PG; a recursive CTE in MySQL; `$densify` (5.1+) in Mongo — or fill the gaps in the app,
   which is perfectly fine.
@@ -160,10 +169,14 @@ creates three of them.
 "The latest 3 posts for each of these tags."
 
 - **One query per tag** in the app (N+1). For up to 20 tags it is honest and predictable. Know its limits.
-- **`LATERAL`** (PG; MySQL 8.0.14+): for each tag, an index range scan of 3 rows on
-  `(tag, created_at desc, post_id desc)`. Cost ∝ tags × N, regardless of how popular the tag is.
-- **`ROW_NUMBER() OVER (PARTITION BY tag ORDER BY …)` then `WHERE rn <= 3`**: reads **all** posts of every
-  requested tag, numbers them, then throws almost all of them away. Fine on small data, terrible for a
+- **`LATERAL`**: for each tag, a `LIMIT 3` subquery on `(tag, created_at desc, post_id desc)`.
+  - **Postgres** ✔: an index-only scan of exactly 3 rows per tag. Cost ∝ tags × N, regardless of how popular
+    the tag is.
+  - **MySQL** ✔ (8.4): the same query reads **the whole group** and sorts it ("limit input to 3 rows per chunk"):
+    10,000 index entries for a tag with 10,000 posts, even with a `DESC` index. The same subquery outside
+    `LATERAL` reads 3 entries backwards. On MySQL, send one query per tag (or a `UNION ALL` of them).
+- **`ROW_NUMBER() OVER (PARTITION BY tag ORDER BY …)` then `WHERE rn <= 3`**: ✔ reads **all** posts of every
+  requested tag, numbers them, then throws almost all of them away (PG: 20,100 rows read and sorted for 6 returned). Fine on small data, terrible for a
   viral tag. A frequent interview question: why is LATERAL faster here?
 - **Mongo**: `$sort` + `$group` with `$topN` / `$firstN` (5.2+) still scans all matching posts; per-tag
   queries or `$unionWith` with `$limit` per tag behave like LATERAL.
@@ -189,7 +202,8 @@ creates three of them.
    if the cursor has less precision than the column?
 6. How do you return weeks with zero posts from a `GROUP BY` query?
 7. Find the longest run of consecutive days with posts in SQL. Explain why `day - row_number()` works.
-8. `LATERAL` vs `ROW_NUMBER() OVER (PARTITION BY …)` for top-N per group: when is each better?
+8. `LATERAL` vs `ROW_NUMBER() OVER (PARTITION BY …)` for top-N per group: when is each better? Why might
+   `LATERAL` not help in MySQL, and how do you check?
 9. In MySQL, why can `UNIQUE (tag)` reject `cafe` after `café` was inserted? How do you fix it without
    losing case-insensitive search elsewhere?
 10. `created_at::date` gave different answers in staging and production. What happened?

@@ -127,6 +127,15 @@ HTTP 200
 jsonpath "$.items" count == 1
 jsonpath "$.items[0].id" == "{{s2}}"
 
+# nor a regular expression: "." is not "any character" (would match "y in" in s4 and "y_in" in s2)
+GET {{host}}/posts
+[Query]
+tags: s{{run}}
+q: y.in
+HTTP 200
+[Asserts]
+jsonpath "$.items" count == 0
+
 # % is not "anything" (would also match "2023 at" in s3)
 GET {{host}}/posts
 [Query]
@@ -136,6 +145,30 @@ HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1
 jsonpath "$.items[0].id" == "{{s1}}"
+
+# q is case-insensitive but accent-sensitive: "cafe" is not "café" (a separate post, filtered by author)
+POST {{host}}/users/s{{run}}_de/posts
+{ "text": "Un CAFÉ crème", "media": [{"kind": "photo", "url": "https://cdn.example.com/p.jpg", "width": 1080, "height": 1080}], "created_at": "2023-02-01T10:00:00.000Z" }
+HTTP 201
+[Captures]
+s6: jsonpath "$.id"
+
+GET {{host}}/posts
+[Query]
+author: s{{run}}_de
+q: cafe
+HTTP 200
+[Asserts]
+jsonpath "$.items" count == 0
+
+GET {{host}}/posts
+[Query]
+author: s{{run}}_de
+q: café
+HTTP 200
+[Asserts]
+jsonpath "$.items" count == 1
+jsonpath "$.items[0].id" == "{{s6}}"
 
 # the author, case-insensitive; an unknown or deleted author is an empty result
 GET {{host}}/posts

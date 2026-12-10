@@ -1,7 +1,8 @@
 # 01 — Profiles and registration: walkthrough
 
 > Read this **after** the tests pass (or when you are well and truly stuck).
-> Draft status: the traps below are waiting for review and live testing on all three DBs.
+> Status: the tests pass on reference implementations for PostgreSQL 17, MySQL 8.4 and MongoDB 8.0.
+> The DB-specific claims marked ✔ were checked live on those versions (2026-12-10). Still waiting for the author's review.
 
 Below are the decisions this lab makes you take, and the traps the tests check.
 Each section has a **Postgres / MySQL / Mongo** subsection: the same problem is solved differently.
@@ -20,12 +21,13 @@ Two parallel registrations both pass the check (stage 2 will check exactly this)
 - **Postgres.** Options: a unique index on `lower(username)`; a `citext` column; a nondeterministic
   ICU collation. The catch with the last one: `LIKE` does not work on columns with a nondeterministic
   collation before PG 18, and prefix search needs exactly that. The simplest and most transparent is an index on `lower()`.
-- **MySQL.** The default collation `utf8mb4_0900_ai_ci` is already case-insensitive, and also
+- **MySQL.** ✔ The default collation `utf8mb4_0900_ai_ci` is already case-insensitive, and also
   **accent-insensitive**: `josé@x.com` and `jose@x.com` are one value for a UNIQUE index. Username is
   ASCII-only, but email is not. Decide whether that is what you want, or whether you need `_as_ci` / `utf8mb4_bin` on a normalised column.
 - **Mongo.** Either a unique index with `collation: {locale: "en", strength: 2}` (and then queries must
-  specify the same collation, otherwise the index is not used), or store a separate field
-  `username_lc` with a unique index on it. The second is more predictable.
+  specify the same collation), or store a separate field `username_lc` with a unique index on it.
+  The second is more predictable. ✔ A query **without** the collation is worse than slow: it does a full scan
+  **and compares case-sensitively** — `find({username: "USER5"})` returned 0 documents, with the collation 1.
 
 ## 2. Soft delete and uniqueness
 
@@ -33,11 +35,12 @@ A deleted user frees its username, but its row stays (for restore). So **uniquen
 to active rows only**.
 
 - **Postgres:** a partial index `UNIQUE (lower(username)) WHERE deleted_at IS NULL`.
-- **MySQL:** there are no partial indexes. A classic trick: a generated column
+- **MySQL:** there are no partial indexes. ✔ A classic trick: a generated column
   `username_active = IF(deleted_at IS NULL, lower(username), NULL)` with UNIQUE on it.
   NULLs do not conflict with each other. Variants: a functional index on the same expression (8.0.13+).
-- **Mongo:** a partial index with `partialFilterExpression`. Note: `$exists: false` and `$ne` are not
-  allowed in the filter, so you usually keep an explicit `active: true` flag and filter on it.
+- **Mongo:** a partial index with `partialFilterExpression`. ✔ `$exists: false` and `$ne` are rejected in the
+  filter, but `{deleted_at: null}` (equality with null) is accepted in 8.0 and works: documents without the
+  field or with `null` are in the index, deleted ones are not. Older versions needed an explicit `active: true` flag.
 
 The restore test checks the reverse: while the account was deleted, the username was taken → 409, **and nothing
 was changed**. Constraint + transaction, and the unique-violation error must map to the right field
@@ -47,7 +50,7 @@ was changed**. Constraint + transaction, and the unique-violation error must map
 
 `DELETE /countries/QY` → 409 even when the only user has been deleted (it can still be restored).
 
-- **Postgres / MySQL:** a foreign key with `ON DELETE RESTRICT` does this for free, because the soft-deleted row is still
+- **Postgres / MySQL:** ✔ a foreign key with `ON DELETE RESTRICT` does this for free, because the soft-deleted row is still
   in the table. Catch the FK error and turn it into 409 `in_use`. Or check before deleting, but then
   remember the race.
 - **Mongo:** there are no foreign keys. You have to check `users.countDocuments({country: "QY"}, {limit: 1})`
@@ -70,7 +73,7 @@ At depth ≤ 3 and hundreds of nodes, any of them works. The point of the lab is
 and why**, and not to break the move: the test moves a subtree and checks the `path` of a **descendant**.
 
 - **Postgres:** `WITH RECURSIVE`; since PG 14 there is a `CYCLE` clause, a safety net against infinite recursion.
-- **MySQL:** `WITH RECURSIVE` (8.0+); infinite recursion is cut off by `cte_max_recursion_depth`
+- **MySQL:** `WITH RECURSIVE` (8.0+); ✔ infinite recursion is cut off by `cte_max_recursion_depth`
   (1000 by default) with an error, not a hang.
 - **Mongo:** `parent` + an `ancestors: [...]` array with a multikey index (the subtree is one query
   `{ancestors: "art"}`), or `$graphLookup` with `maxDepth`.
@@ -109,12 +112,14 @@ table, the sort is in the main table**, and one index cannot cover both. Think i
 `q=s123_` must not find `s123x_extra`. In `LIKE`, `_` means "any character" and `%` means "anything".
 Escape them (and the escape character itself).
 
-- **Postgres:** for `lower(username) LIKE 'abc%'` to use an index, you need an index on `lower(username)`
+- **Postgres:** ✔ for `lower(username) LIKE 'abc%'` to use an index, you need an index on `lower(username)`
   **with `text_pattern_ops`** (if the DB collation is not `C`). A plain btree on `lower()` will not
   help a LIKE.
 - **MySQL:** a prefix `LIKE 'abc%'` uses a normal index; the default escape character is `\`.
 - **Mongo:** `/^abc/i` cannot use an index efficiently (case-insensitivity breaks the bounds),
-  `/^abc/` on a `username_lc` field can. Do not forget `escapeRegExp`, since q is user input.
+  `/^abc/` on a `username_lc` field can. ✔ On 5000 documents: `/^user12/` examined 112 index keys,
+  `/^user12/i` — all 5000. Do not forget `escapeRegExp`, since q is user input: the test sends `q=<prefix>.`,
+  and an unescaped `.` matches any character.
 
 ## 8. The cursor and timestamp precision
 
@@ -124,8 +129,11 @@ cannot do that; a keyset by `(created_at, id)` can.
 Traps:
 - **MySQL:** `DATETIME`/`TIMESTAMP` have **one-second** precision by default. Several registrations per second
   → equal `created_at`, and the order is decided only by `id`, and if that is a UUIDv4 it is random. You need `DATETIME(6)`.
-  Also, a row comparison `(a, b) < (?, ?)` was historically optimised poorly; check the plan, or
-  expand it to `a < ? OR (a = ? AND b < ?)`.
+  ✔ Worse, extra digits are **rounded, not dropped**: `10:00:00.700` is stored as `10:00:01`, so
+  `23:59:59.7` lands on the next day.
+  ✔ A row comparison `(a, b) < (?, ?)` is not turned into a range in 8.4: the plan reads the index from the
+  start and filters. On a deep page of 50,000 rows it read 48,580 index entries; the expanded form
+  `a < ? OR (a = ? AND b < ?)` read 20. Page one looks fine either way — check deep pages.
 - **Postgres:** `now()` returns the same value for the whole transaction. If you create several rows
   in one transaction, use `clock_timestamp()`.
 - **Anywhere:** if the cursor is built from `created_at` **rounded to milliseconds** (as in JSON), and the DB stores

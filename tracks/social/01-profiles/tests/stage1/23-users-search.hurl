@@ -96,6 +96,14 @@ HTTP 200
 [Asserts]
 jsonpath "$.items" count == 0
 
+# and not a regular expression either (a trap for Mongo `$regex`): `.` is an ordinary character
+GET {{host}}/users
+[Query]
+q: s{{run}}.
+HTTP 200
+[Asserts]
+jsonpath "$.items" count == 0
+
 # unknown filter values — an empty list, not an error
 GET {{host}}/users?interest=s{{run}}&country=QX
 HTTP 200
