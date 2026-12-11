@@ -1,0 +1,236 @@
+openapi: 3.1.0
+info:
+  title: Kadr API — lab 08 (search, trends, analytics)
+  version: 1.0.0
+  description: |
+    People search with ranking, hashtags trending in your network, engagement analytics for authors, and the
+    post index in the company's search cluster.
+
+    **The contracts of labs 01–07 still apply**; this file adds endpoints. `X-Viewer`, visibility and blocks are
+    as in lab 03; `like_count` is as in lab 04.
+
+    ## The search cluster
+
+    Post search is built by the search team on their own cluster. Your service must keep **one document per
+    post** there — every change in Kadr that changes a document reaches the cluster **within 5 seconds**.
+    Address: `http://127.0.0.1:18091` (`./poly mock url search`).
+
+    ```
+    PUT    {cluster}/docs/{post id}   {"version": N, "doc": {...}}
+    DELETE {cluster}/docs/{post id}?version=N
+    → 200            applied
+    → 409            the cluster already has version N or newer of this document (or had, before a delete):
+                     nothing changed. This is not an error: a newer write won, or this write was already applied.
+    → 500, 503, slow the cluster is unwell: try again later (with the same or a newer version)
+    ```
+
+    **The document** of a post:
+
+    ```json
+    {"author": "<the author's current username>", "text": "...", "hashtags": ["..."], "like_count": 3,
+     "created_at": "<as in GET /posts/{id}>", "public": true}
+    ```
+
+    `text`, `hashtags`, `like_count` and `created_at` are exactly what `GET /posts/{id}` returns; `public` is
+    `false` if the author's account is private.
+
+    - A post that exists and whose author is not deleted has a **live document**; any other post has none: a
+      deleted post or a deleted author → `DELETE`; a restored author → the documents are written again.
+    - Anything that changes a document — an edit, a like or an unlike, a liker deleted or restored, the author's
+      new username or privacy — is written within 5 seconds. Imported posts are indexed like any other.
+    - **Versions.** Every write of a document carries a version higher than any earlier write of this document
+      (deletes included). The cluster keeps the highest version it has seen and ignores the rest — so writes may
+      arrive in any order and be retried any number of times, as long as the versions grow.
+    - **The API never waits for the cluster.** While it is down or slow, Kadr works as usual and catches up
+      when it is back.
+
+    ## Errors
+
+    As in lab 03: `unauthorized` → 401, `forbidden` → 403, `not_found` → 404, `validation` → 422.
+
+servers:
+  - url: http://localhost:8080
+
+tags:
+  - name: search
+  - name: trends
+  - name: analytics
+
+paths:
+  /search/users:
+    get:
+      tags: [search]
+      summary: People search for the search box, ranked. The top `limit`, no pagination.
+      description: |
+        `q` (trimmed, 1–50 characters) is a case-insensitive, literal prefix. A user matches if their `username`
+        starts with `q`, or **any word** of their `display_name` does (words are separated by spaces).
+
+        Deleted users are not found; with a viewer, neither are users the viewer blocked or who blocked the viewer.
+        Private accounts are found (only their profile is private).
+
+        Order:
+        1. the user whose `username` equals `q` (case-insensitive);
+        2. users the viewer follows (`following`);
+        3. `followers_count` (as in the lab 03 profile), desc;
+        4. `username`, case-insensitive, asc.
+      parameters:
+        - $ref: "#/components/parameters/ViewerOptional"
+        - name: q
+          in: query
+          required: true
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [username, display_name, is_private, followers_count, followed_by_me]
+                      properties:
+                        username: { type: string }
+                        display_name: { type: string }
+                        is_private: { type: boolean }
+                        followers_count: { type: integer }
+                        followed_by_me: { type: boolean, description: "the viewer follows (`following`); false without a viewer" }
+        "401": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+
+  /trends/hashtags:
+    get:
+      tags: [trends]
+      summary: Hashtags trending in the viewer's network over the last 24 hours (viewer required).
+      description: |
+        **The network** of V: posts by V and by the accounts V follows (`following`) that V can see (lab 03), whose
+        author is not deleted.
+
+        **The window** is the last 24 hours: `created_at` in `(now − 24 h, now]`; the previous window is
+        `(now − 48 h, now − 24 h]`. The window slides: a post leaves it exactly 24 hours after `created_at`.
+
+        For each hashtag of the network's posts in the window:
+        - `authors` — distinct authors who used it in the window;
+        - `posts` — posts with it in the window;
+        - `previous_authors` — distinct authors who used it in the previous window.
+
+        Sorted by `authors` desc, then `posts` desc, then `tag` asc. The top `limit`. A tag used only in the
+        previous window is not listed.
+      parameters:
+        - $ref: "#/components/parameters/Viewer"
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [tag, authors, posts, previous_authors]
+                      properties:
+                        tag: { type: string }
+                        authors: { type: integer }
+                        posts: { type: integer }
+                        previous_authors: { type: integer }
+        "401": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+
+  /users/{username}/engagement:
+    parameters:
+      - name: username
+        in: path
+        required: true
+        schema: { type: string }
+      - $ref: "#/components/parameters/Viewer"
+      - name: from
+        in: query
+        required: true
+        schema: { type: string, format: date }
+      - name: to
+        in: query
+        required: true
+        description: "`to >= from`; at most 366 days counting both ends (as in lab 02 stats)."
+        schema: { type: string, format: date }
+    get:
+      tags: [analytics]
+      summary: How the author's posts do — percentiles of likes and comments. The author only (else 403).
+      description: |
+        Over the author's posts with `created_at` inside the period (UTC days `from`..`to` inclusive), with
+        `like_count` and `comment_count` as `GET /posts/{id}` returns them now.
+
+        **Percentile** pN of n values: sort them ascending, take the value at position ⌈N/100 × n⌉ (counting from
+        1) — the "nearest rank" method: it is always one of the values, never an interpolation. With no posts:
+        `posts: 0`, every percentile and `max` are `null`, `total` is 0.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [posts, likes, comments]
+                properties:
+                  posts: { type: integer }
+                  likes: { $ref: "#/components/schemas/Distribution" }
+                  comments: { $ref: "#/components/schemas/Distribution" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+
+components:
+  parameters:
+    Viewer:
+      name: X-Viewer
+      in: header
+      required: true
+      schema: { type: string }
+    ViewerOptional:
+      name: X-Viewer
+      in: header
+      required: false
+      schema: { type: string }
+
+  schemas:
+    Distribution:
+      type: object
+      required: [p50, p90, p99, max, total]
+      properties:
+        p50: { type: [integer, "null"] }
+        p90: { type: [integer, "null"] }
+        p99: { type: [integer, "null"] }
+        max: { type: [integer, "null"] }
+        total: { type: integer }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            fields: { type: object, additionalProperties: { type: string } }
+
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }

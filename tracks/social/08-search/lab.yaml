@@ -1,0 +1,29 @@
+# Steps of the lab: `./poly check` walks them in order and stops at the first red one.
+# Format: see tracks/social/01-profiles/lab.yaml. `requires:` — what `./poly start` brings up besides the DB.
+title: Search, trends, analytics
+requires: db search
+steps:
+  - id: people
+    title: People search
+    goal: A prefix of a username or of a word of the display name; exact match, followed, popular first.
+    tests: 10-people
+  - id: trends
+    title: Trends in your network
+    goal: Hashtags over a sliding 24-hour window against the 24 hours before.
+    tests: 11-trends
+  - id: engagement
+    title: Engagement
+    goal: Percentiles of likes and comments over the author's posts (nearest rank).
+    tests: 12-engagement
+  - id: index
+    title: The search index
+    goal: One document per post in the search cluster, within 5 s of every change.
+    tests: 13-index
+  - id: index-people
+    title: People change documents
+    goal: A new username, privacy, a deleted author or liker — every affected document is rewritten.
+    tests: 14-index-people
+  - id: index-failures
+    title: The cluster fails
+    goal: Errors, an outage, a slow cluster — the API does not wait, the documents end up right.
+    tests: 15-index-failures
