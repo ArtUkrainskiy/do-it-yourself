@@ -597,17 +597,18 @@ db_stats() {
     mongo:reset)
       docker exec "$c" mongosh --quiet polygon --eval '
         db.setProfilingLevel(0); db.system.profile.drop(); db.setProfilingLevel(1, { slowms: 20 });
-        print(JSON.stringify(db.serverStatus().opcounters))' > "$run/mongo-ops-before.json" ;;
+        const o = db.serverStatus().opcounters;
+        print(JSON.stringify(Object.fromEntries(Object.entries(o).map(([k, v]) => [k, Number(v)]))))' > "$run/mongo-ops-before.json" ;;
     mongo:collect)
       docker exec "$c" mongosh --quiet polygon --eval '
         const b = '"$(cat "$run/mongo-ops-before.json")"', a = db.serverStatus().opcounters;
-        const calls = ["query", "getmore", "insert", "update", "delete"].reduce((s, k) => s + (Number(a[k]) - Number(b[k])), 0);
+        const calls = ["query", "getmore", "insert", "update", "delete", "command"].reduce((s, k) => s + (Number(a[k]) - Number(b[k])), 0);
         const top = db.system.profile.aggregate([
           { $group: { _id: { ns: "$ns", op: "$op", plan: "$planSummary" }, calls: { $sum: 1 }, total_ms: { $sum: "$millis" },
                       rows: { $sum: "$docsExamined" } } }, { $sort: { total_ms: -1 } }, { $limit: 15 }]).toArray()
           .map(t => ({ query: `${t._id.op} ${t._id.ns} ${t._id.plan || ""}`, calls: t.calls, total_ms: t.total_ms,
                        mean_ms: t.total_ms / t.calls, rows: t.rows }));
-        print(JSON.stringify({ calls, note: "opcounters; only operations slower than 20 ms are listed (profiler level 1); rows = docs examined", top }))' > "$run/db.json" ;;
+        print(JSON.stringify({ calls, note: "opcounters (commands such as aggregate included); only operations slower than 20 ms are listed (profiler level 1); rows = docs examined", top }))' > "$run/db.json" ;;
   esac
 }
 

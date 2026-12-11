@@ -73,8 +73,9 @@ def text(run, steps, db, dock, meta, other=None):
                      f"{v.get('p95', 0):>8}{v.get('p99', 0):>8}{v.get('max', 0):>9}{extra}")
     if db:
         total_reqs = sum(st["reqs"] for st in steps.values()) or 1
-        L.append(f"\nServer ({meta.get('engine')}): {db.get('calls', 0):,} statements for {total_reqs:,} HTTP requests "
-                 f"= {db.get('calls', 0) / total_reqs:.1f} per request")
+        calls = int(db.get("calls") or 0)
+        L.append(f"\nServer ({meta.get('engine')}): {calls:,} statements for {total_reqs:,} HTTP requests "
+                 f"= {calls / total_reqs:.1f} per request")
         if db.get("note"): L.append("  " + db["note"])
         L.append(f"  {'total ms':>10}{'calls':>9}{'mean ms':>9}{'rows':>10}  statement")
         for q in sorted(db.get("top") or [], key=lambda q: -float(q.get("total_ms") or 0))[:12]:
