@@ -6,7 +6,7 @@ Deterministic: the same scale and seed give the same files. Times are integers �
 is the past); `./poly import` turns them into RFC 3339 at the moment of the import (see docs/stage2.md).
 
 Writes <out>/users.ndjson.gz, <out>/posts.ndjson.gz and <out>/manifest.json. Stdlib only."""
-import argparse, bisect, gzip, json, math, os, random, sys, time, uuid
+import argparse, array, bisect, hashlib, gzip, json, math, os, random, sys, time, uuid
 
 VERSION = 2
 SCALES = {"s": 50_000, "m": 500_000, "l": 2_000_000}      # users; everything else follows from them
@@ -22,6 +22,7 @@ AUTHORS = [
 ]
 YEAR = 365 * 86400
 SPAN = 3 * YEAR                       # the service is three years old
+AUTHOR_BITS = 22                      # author index in a packed post key: up to 4M users
 PASSWORD_HASH = "$2b$12$importedimportedimporteOq6eXgJ3sN7mGv2yQpLk8z1cWbHd4uF2"
 
 FIRST = """anna maria olga elena irina natalia tatiana svetlana yulia ekaterina daria sofia alice emma olivia ava mia
@@ -181,15 +182,25 @@ def gen_posts(rng, users, out):
         start = grown(rng)
         bursts.append((start, min(0, start + rng.randint(1, 5) * 86400), f"{rng.choice(WORDS)}{rng.choice(WORDS)}challenge"[:50]))
     print(f"  posts: {n:,}", file=sys.stderr, flush=True)
-    plan = []
+    # The old app exports in creation order, so the plan is sorted by (created, author). At scale l that is ~17M
+    # posts: a list of tuples would take ~2 GB. Instead each post is one int64 — (created + SPAN) << 22 | author —
+    # in a compact array per 30 days; the buckets are sorted one at a time (the same order as sorting tuples).
+    assert len(users) < 1 << AUTHOR_BITS
+    month = 30 * 86400
+    buckets = [array.array("q") for _ in range(SPAN // month + 2)]
     for a, (_, signup, nposts, deleted) in enumerate(users):
         end = deleted if deleted is not None else 0
         for _ in range(nposts):
-            plan.append((end - int((end - signup) * rng.random() ** 1.6), a))   # (created offset, author index)
-    plan.sort()                                                      # the old app exports in creation order
+            created = end - int((end - signup) * rng.random() ** 1.6) + SPAN      # >= 0
+            buckets[created // month].append(created << AUTHOR_BITS | a)
     print("  posts: writing", file=sys.stderr, flush=True)
+    def plan():
+        mask = (1 << AUTHOR_BITS) - 1
+        for i, b in enumerate(buckets):
+            keys = sorted(b); buckets[i] = None
+            for k in keys: yield (k >> AUTHOR_BITS) - SPAN, k & mask
     with writer(os.path.join(out, "posts.ndjson.gz")) as w:
-        for created, a in plan:
+        for created, a in plan():
             words = rng.choices(WORDS, k=rng.randint(2, 30))
             pt = [tags[tz(rng)] for _ in range(rng.choice((0, 0, 1, 1, 2, 3, 4, 6)))]
             pt += [b[2] for b in bursts if b[0] <= created <= b[1] and rng.random() < 0.15]
@@ -206,6 +217,12 @@ def gen_posts(rng, users, out):
             w.write(line({"id": uid(rng), "author_id": users[a][0], "text": " ".join(words)[:2200], "media": media,
                           "created_at": created, "edited_at": edited}))
     return n
+
+def sha256_of(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""): h.update(chunk)
+    return h.hexdigest()
 
 def main():
     ap = argparse.ArgumentParser()
@@ -227,6 +244,7 @@ def main():
                              {"name": "posts", "file": "posts.ndjson.gz", "lines": n_posts}],
                 "authors": [{"tier": t_, "share": sh, "posts": [lo, hi]} for t_, sh, lo, hi in AUTHORS],
                 "seconds": round(time.time() - t, 1)}
+    for e in manifest["entities"]: e["sha256"] = sha256_of(os.path.join(a.out, e["file"]))   # the importer checks it
     json.dump(manifest, open(os.path.join(a.out, "manifest.json"), "w"), indent=1)
     print(f"done in {manifest['seconds']} s", file=sys.stderr)
 

@@ -48,18 +48,37 @@ def docker_table(path):
     for o in out.values(): o["cpu_avg"] = round(o["cpu_avg"] / max(o["n"], 1), 1)
     return out
 
-def text(run, steps, db, dock, meta, other=None):
+COMPARABLE = [("engine", "the DB"), ("dataset", "the dataset"), ("dataset_fingerprint", "the dataset files"),
+              ("rates", "the steps"), ("step", "the step length"), ("load_seed", "the load seed"), ("k6", "the k6 limits"),
+              ("machine", "the machine"), ("db_config", "the DB settings")]
+
+def compat(meta, other_meta):
+    """What differs between two runs, besides the service itself."""
+    out = [f"{what} differ ({other_meta.get(k)!r} vs {meta.get(k)!r})" for k, what in COMPARABLE
+           if meta.get(k) is not None and other_meta.get(k) is not None and meta.get(k) != other_meta.get(k)]
+    if other_meta.get("status") not in (None, "complete"): out.append(f"the other run did not complete ({other_meta.get('status')})")
+    return out
+
+def text(run, steps, db, dock, meta, other=None, warnings=None):
     L = []
-    L.append(f"run {meta.get('run', os.path.basename(run))} — {meta.get('lab')} on {meta.get('engine')}, dataset {meta.get('dataset')}, "
-             f"steps of {meta.get('step')}")
+    L.append(f"run {meta.get('run', os.path.basename(run))}" + (f" ({meta['label']})" if meta.get("label") else "")
+             + f" — {meta.get('lab')} on {meta.get('engine')}, dataset {meta.get('dataset')}, steps of {meta.get('step')}")
+    m = meta.get("machine") or {}
+    L.append(f"  status: {meta.get('status', '?')}; polygon {meta.get('polygon_commit', '?')}; dataset fingerprint "
+             f"{meta.get('dataset_fingerprint') or '?'}; snapshot {meta.get('snapshot') or '-'}; load seed {meta.get('load_seed', '?')}")
+    L.append(f"  machine: {m.get('cpus', '?')} CPU, {m.get('memory_mb', '?')} MB; k6: {meta.get('k6', '?')}; db: {meta.get('db_config', '?')}")
+    if meta.get("status") not in (None, "complete"): L.append("  !! the run did not complete: the numbers are partial")
+    for w in (warnings or []): L.append(f"  !! compare: {w}")
     L.append("Numbers are for comparing your own runs: the service, the DB and k6 share one machine.\n")
-    L.append("Client (k6): latency in ms")
-    hdr = f"  {'step':<14}{'rate':>6}{'done':>7}{'drop':>6}{'err%':>6}{'p50':>8}{'p95':>8}{'p99':>8}{'max':>9}"
+    L.append("Client (k6): one iteration = one request. rate: offered per second; sent, ok: requests per second that")
+    L.append("were sent / answered without an error; drop: iterations k6 could not start (all VUs busy). Latency in ms")
+    hdr = f"  {'step':<14}{'rate':>6}{'sent':>7}{'ok':>7}{'drop':>6}{'err%':>6}{'p50':>8}{'p95':>8}{'p99':>8}{'max':>9}"
     L.append(hdr)
     for name, st in steps.items():
-        a, step_s = st["all"], meta.get("step_seconds", 60)
-        done = st["iterations"] / step_s if step_s else 0
-        L.append(f"  {name:<14}{st['rate']:>6}{done:>7.0f}{st['dropped']:>6}{a.get('failed', 0) * 100:>6.1f}"
+        a, step_s = st["all"], meta.get("step_seconds", 60) or 60
+        sent = st["reqs"] / step_s
+        ok = st["reqs"] * (1 - a.get("failed", 0)) / step_s
+        L.append(f"  {name:<14}{st['rate']:>6}{sent:>7.1f}{ok:>7.1f}{st['dropped']:>6}{a.get('failed', 0) * 100:>6.1f}"
                  f"{a.get('p50', 0):>8}{a.get('p95', 0):>8}{a.get('p99', 0):>8}{a.get('max', 0):>9}")
     if steps:
         last = list(steps)[-1]
@@ -95,7 +114,8 @@ def main():
     db = load(os.path.join(run, "db.json"), {})
     dock = docker_table(os.path.join(run, "docker.csv"))
     prev = k6_table(load(os.path.join(other, "k6-measure.json"), {})) if other else None
-    t = text(run, steps, db, dock, meta, prev)
+    warnings = compat(meta, load(os.path.join(other, "meta.json"), {})) if other else []
+    t = text(run, steps, db, dock, meta, prev, warnings)
     open(os.path.join(run, "report.txt"), "w").write(t)
     json.dump({"meta": meta, "steps": steps, "db": db, "containers": dock}, open(os.path.join(run, "report.json"), "w"), indent=1)
     print(t)

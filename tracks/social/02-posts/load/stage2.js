@@ -1,10 +1,10 @@
 // Stage 2 load of lab 02: people read author and hashtag feeds, open posts, search, and some of them post.
 // Started by `./poly load social/02` (see tools/load/lib.js for the environment).
-import { samples, pick, chooser, options as opts, get, post, handleSummary as summary } from "/work/tools/load/lib.js";
+import { samples, pick, chooser, options as opts, get, post, feed, handleSummary as summary } from "/work/tools/load/lib.js";
 
 // Shares of the actions. Reads dominate, as in any social network.
 const MIX = {
-  author_feed: 28,     // GET /users/{u}/posts, sometimes the next page
+  author_feed: 28,     // GET /users/{u}/posts; 30% of them the next page of a feed seen before
   hashtag_feed: 18,    // GET /hashtags/{tag}/posts
   post: 20,            // GET /posts/{id}
   search: 10,          // GET /posts?tags=... | ?q=..., with a country, media, a period
@@ -18,14 +18,6 @@ const next = chooser(MIX);
 const enc = encodeURIComponent;
 const PHOTO = { kind: "photo", url: "https://cdn.kadr.example/m/load.jpg", width: 1080, height: 1350 };
 const day = (d) => new Date(Date.now() - d * 86400e3).toISOString().slice(0, 10);
-
-function feed(path, action) {
-  const r = get(`${path}${path.includes("?") ? "&" : "?"}limit=20`, action);
-  if (r.status === 200 && Math.random() < 0.3) {          // scrolls on
-    const c = r.json("next_cursor");
-    if (c) get(`${path}${path.includes("?") ? "&" : "?"}limit=20&cursor=${enc(c)}`, action);
-  }
-}
 
 export default function () {
   switch (next()) {

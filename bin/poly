@@ -98,7 +98,7 @@ Stage 2 (volume and load, see docs/stage2.md):
   poly snapshot save [name]           copy the data of the running DB (and broker) — after import, once
   poly snapshot restore [name]        put it back: a clean imported state in a minute instead of a new import
   poly snapshot list|rm <name>
-  poly load <lab> [--scale s] [--rates 10,20,40] [--step 30s] [--warmup 20s@10]
+  poly load <lab> [--scale s] [--rates 10,20,40] [--step 30s] [--warmup 20s@10] [--label "what changed"] [--load-seed 1]
                                       warm-up, then load in steps (k6, an open model); the report is saved
   poly report [<run>] [--compare <run>]  show a run's report (default: the last one)
   poly lint                           check that every lab has the required files
@@ -361,6 +361,7 @@ cmd_db() {
           docker exec "$c" mongosh --quiet polygon --eval "db.dropDatabase()" >/dev/null ;;
       esac || die "reset failed"
       rm -f "$STATE_DIR/import/"*"-$e.json"   # the imported history is gone with the data
+      rm -f "$STATE_DIR/snapshot-restored"
       ok "database polygon is empty"
       ;;
     logs)
@@ -472,7 +473,9 @@ cmd_data() {
   if [ -f "$out/manifest.json" ] && [ $force -eq 0 ]; then ok "dataset $theme/$scale-$seed is ready: ${out#"$ROOT/"}"; return; fi
   mkdir -p "$out"
   note "generating the history of $theme, scale $scale, seed $seed (once; cached in ${out#"$ROOT/"})"
-  docker run --rm --user "$(id -u):$(id -g)" -v "$ROOT/tools:/work/tools:ro" -v "$ROOT/tracks:/work/tracks:ro" \
+  # capped: the generator keeps the post plan in memory (~150 MB at scale l), never the whole machine
+  docker run --rm --memory "${POLY_DATA_MEMORY:-1500m}" --memory-swap "${POLY_DATA_MEMORY:-1500m}" --user "$(id -u):$(id -g)" \
+    -v "$ROOT/tools:/work/tools:ro" -v "$ROOT/tracks:/work/tracks:ro" \
     -v "$out:/out" "$PY_IMAGE" python -I "/work/tools/data/$theme.py" --scale "$scale" --seed "$seed" \
     --fixtures "/work/tracks/$theme/01-profiles/fixtures" --out /out || die "the generator failed"
   ok "dataset ready: ${out#"$ROOT/"}"
@@ -525,8 +528,12 @@ cmd_snapshot() {
       [ -n "$name" ] || name=$(snap_default_name)
       dir="$SNAP_DIR/$name"
       [ -e "$dir" ] && die "snapshot $name exists: poly snapshot rm $name"
-      local svcs; svcs=$(snap_services)
+      local svcs engine st_file; svcs=$(snap_services); engine=$(running_of db) || die "no DB is running"
+      # the import state (T0, the dataset fingerprint) belongs to the data: without it a restored DB has no T0
+      st_file=$(ls "$STATE_DIR/import/"*"-$engine.json" 2>/dev/null | head -1)
+      [ -n "$st_file" ] || die "no import state for $engine: snapshot what poly import loaded"
       mkdir -p "$dir"
+      cp "$st_file" "$dir/" || die "cannot copy the import state"
       note "stopping $(echo $svcs) to copy their data"
       for svc in $svcs; do "${COMPOSE[@]}" --profile "$svc" stop "$svc" >/dev/null 2>&1; done
       for svc in $svcs; do
@@ -535,8 +542,7 @@ cmd_snapshot() {
         docker run --rm -v "$vol:/v:ro" -v "$dir:/s" "$PY_IMAGE" \
           sh -c "tar -C /v -cf - . | gzip -1 > /s/$svc.tar.gz && chown $(id -u):$(id -g) /s/$svc.tar.gz" || die "copy failed"
       done
-      cp "$STATE_DIR/import/"*"-$(running_of db 2>/dev/null || echo none).json" "$dir/" 2>/dev/null || true
-      { echo "saved=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; echo "services=$(echo $svcs)"; } > "$dir/meta"
+      { echo "saved=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; echo "services=$(echo $svcs)"; echo "import=$(basename "$st_file")"; } > "$dir/meta"
       for svc in $svcs; do "${COMPOSE[@]}" --profile "$svc" start "$svc" >/dev/null 2>&1; wait_healthy "$svc"; done
       ok "snapshot $name: $(du -sh "$dir" | cut -f1)" ;;
     restore)
@@ -557,7 +563,14 @@ cmd_snapshot() {
         "${COMPOSE[@]}" --profile "$svc" up -d "$svc" >/dev/null 2>&1 || die "compose up $svc failed"
         wait_healthy "$svc"
       done
-      mkdir -p "$STATE_DIR/import"; cp "$dir"/*.json "$STATE_DIR/import/" 2>/dev/null || true
+      mkdir -p "$STATE_DIR/import"
+      if ls "$dir"/*.json >/dev/null 2>&1; then
+        local e; for e in $svcs; do rm -f "$STATE_DIR/import/"*"-$e.json"; done   # the restored data's import, not the old one
+        cp "$dir"/*.json "$STATE_DIR/import/" || die "cannot restore the import state"
+      else
+        warn "the snapshot has no import state (saved by an older poly): T0 of the data is unknown"
+      fi
+      echo "$name" > "$STATE_DIR/snapshot-restored"
       local c; c=$(running_of cache || true)
       [ -n "$c" ] && { cmd_svc cache reset >/dev/null; note "cache $c flushed: it does not match the restored data"; }
       ok "restored $name — restart your service (its in-memory state does not match the data any more)" ;;
@@ -612,10 +625,50 @@ db_stats() {
   esac
 }
 
+# meta.json of a run: what was measured, on what — so two runs can be compared, or not
+meta_set() { python3 -I -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d[sys.argv[2]]=sys.argv[3]; json.dump(d, open(p,"w"), indent=1)' "$1/meta.json" "$2" "$3" 2>/dev/null \
+  || docker run --rm --user "$(id -u):$(id -g)" -v "$1:/r" "$PY_IMAGE" python -I -c 'import json,sys; p="/r/meta.json"; d=json.load(open(p)); d[sys.argv[1]]=sys.argv[2]; json.dump(d, open(p,"w"), indent=1)' "$2" "$3"; }
+write_meta() {
+  local run="$1" engine="$2" ds="$3" rates="$4" step="$5" step_s="$6" warmup="$7" label="$8" seed_load="$9"
+  local st="$STATE_DIR/import/$theme-$scale-$seed-$engine.json" c; c=$(container_of "$engine")
+  local commit; commit=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)
+  [ -n "$(git -C "$ROOT" status --porcelain -- tools tracks bin 2>/dev/null)" ] && commit="$commit+changes"
+  local dbconf
+  case "$engine" in
+    postgres) dbconf=$(docker exec "$c" psql -qAt -U polygon -d polygon -c "SELECT string_agg(name || '=' || setting, ' ' ORDER BY name) FROM pg_settings WHERE name IN ('shared_buffers','work_mem','effective_cache_size','max_connections','server_version')" 2>/dev/null) ;;
+    mysql) dbconf=$(docker exec "$c" mysql -uroot -proot -N -e "SELECT CONCAT('innodb_buffer_pool_size=', @@innodb_buffer_pool_size, ' max_connections=', @@max_connections, ' version=', @@version)" 2>/dev/null) ;;
+    mongo) dbconf=$(docker exec "$c" mongosh --quiet --eval 'const s=db.serverStatus(); print("version=" + s.version + " wiredTiger.cache=" + s.wiredTiger.cache["maximum bytes configured"])' 2>/dev/null) ;;
+  esac
+  local dblimit; dblimit=$(docker inspect "$c" --format 'cpus={{.HostConfig.NanoCpus}} memory={{.HostConfig.Memory}}' 2>/dev/null)
+  RUN="$(basename "$run")" LAB="$(basename "$lab")" ENGINE="$engine" DATASET="$theme/$scale-$seed" RATES="$rates" STEP="$step" \
+  STEP_S="$step_s" WARMUP="$warmup" LABEL="$label" LOAD_SEED="$seed_load" COMMIT="$commit" DBCONF="$dbconf" DBLIMIT="$dblimit" \
+  SNAP="$(cat "$STATE_DIR/snapshot-restored" 2>/dev/null)" CPUS="$(nproc)" MEM="$(free -m | awk '/^Mem:/{print $2}')" \
+  K6="cpus=${POLY_K6_CPUS:-0.5} memory=${POLY_K6_MEMORY:-384m} max_vus=${POLY_K6_MAX_VUS:-50} timeout=10s" \
+  docker run --rm --user "$(id -u):$(id -g)" -e RUN -e LAB -e ENGINE -e DATASET -e RATES -e STEP -e STEP_S -e WARMUP -e LABEL \
+    -e LOAD_SEED -e COMMIT -e DBCONF -e DBLIMIT -e SNAP -e CPUS -e MEM -e K6 -v "$run:/r" -v "$STATE_DIR/import:/i:ro" -v "$ds:/d:ro" \
+    "$PY_IMAGE" python -I -c '
+import json, os, datetime as dt
+e = os.environ
+imp = {}
+try: imp = json.load(open("/i/" + os.path.basename("'"$st"'")))
+except (OSError, ValueError): pass
+man = json.load(open("/d/manifest.json"))
+json.dump({"run": e["RUN"], "label": e["LABEL"] or None, "lab": e["LAB"], "engine": e["ENGINE"], "dataset": e["DATASET"],
+  "dataset_version": man.get("version"), "dataset_fingerprint": imp.get("fingerprint"), "t0": imp.get("t0"),
+  "imported_for_lab": imp.get("lab"), "snapshot": e["SNAP"] or None,
+  "rates": e["RATES"], "step": e["STEP"], "step_seconds": int(e["STEP_S"]), "warmup": e["WARMUP"], "load_seed": e["LOAD_SEED"],
+  "polygon_commit": e["COMMIT"], "db_config": e["DBCONF"], "db_container": e["DBLIMIT"],
+  "machine": {"cpus": int(e["CPUS"]), "memory_mb": int(e["MEM"])}, "k6": e["K6"],
+  "started": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "status": "running"},
+  open("/r/meta.json", "w"), indent=1)' || die "cannot write meta.json"
+}
+
 cmd_load() {
-  local rates="10,20,40" step="30s" warmup="20s@10" args=()
+  local rates="10,20,40" step="30s" warmup="20s@10" label="" seed_load=1 args=()
   while [ $# -gt 0 ]; do
     case "$1" in
+      --label) label="${2:-}"; shift 2 ;;
+      --load-seed) seed_load="${2:-}"; shift 2 ;;
       --rates) rates="${2:-}"; shift 2 ;;
       --step) step="${2:-}"; shift 2 ;;
       --warmup) warmup="${2:-}"; shift 2 ;;
@@ -635,14 +688,14 @@ cmd_load() {
   local run; run="$RUNS_DIR/$(basename "$lab")/$(date -u +%Y%m%d-%H%M%S)"
   mkdir -p "$run"
   local step_s=${step%s}; [[ "$step" == *m ]] && step_s=$(( ${step%m} * 60 ))
-  printf '{"run": "%s", "lab": "%s", "engine": "%s", "dataset": "%s/%s-%s", "rates": "%s", "step": "%s", "step_seconds": %s, "warmup": "%s", "started": "%s"}\n' \
-    "$(basename "$run")" "$(basename "$lab")" "$engine" "$theme" "$scale" "$seed" "$rates" "$step" "$step_s" "$warmup" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$run/meta.json"
+  local nsteps; nsteps=$(echo "$rates" | tr ',' '\n' | grep -c .)
   # k6 is capped (CPU, memory, requests in flight, a hard time limit): a slow service must not take the machine down
-  local limit_s=$(( step_s * $(echo "$rates" | tr ',' '\n' | grep -c .) + 120 ))
+  local limit_s=$(( (step_s + 10) * nsteps + 120 ))
+  write_meta "$run" "$engine" "$ds" "$rates" "$step" "$step_s" "$warmup" "$label" "$seed_load"
   local k6=(timeout --kill-after=15 "$limit_s" docker run --rm --init --name poly-k6 --user "$(id -u):$(id -g)" $(docker_net_args) --cpus "${POLY_K6_CPUS:-0.5}" --memory "${POLY_K6_MEMORY:-384m}" --memory-swap "${POLY_K6_MEMORY:-384m}"
             -v "$ROOT/tools:/work/tools:ro" -v "$lab:/work/lab:ro" -v "$ds:/data:ro" -v "$run:/out"
             -e "BASE_URL=$(container_app_url)" -e SAMPLES=/data/samples.json -e OUT=/out
-            -e "RATES=$rates" -e "STEP=$step" -e "WARMUP=$warmup" -e "MAX_VUS=${POLY_K6_MAX_VUS:-50}")
+            -e "RATES=$rates" -e "STEP=$step" -e "WARMUP=$warmup" -e "MAX_VUS=${POLY_K6_MAX_VUS:-50}" -e "LOAD_SEED=$seed_load")
   if [ "$warmup" != "0" ]; then
     note "warm-up ${warmup%@*} at ${warmup#*@} rps (not measured)"
     "${k6[@]}" -e PHASE=warmup "$K6_IMAGE" run --quiet --summary-mode disabled /work/lab/load/stage2.js >/dev/null 2>"$run/k6-warmup.log" \
@@ -664,7 +717,11 @@ cmd_load() {
   local rc=$?
   docker rm -f poly-k6 >/dev/null 2>&1   # `timeout` stops the docker client, not the container
   [ -n "$sampler" ] && { kill "$sampler" 2>/dev/null; wait "$sampler" 2>/dev/null; trap - EXIT; }
-  [ $rc -eq 0 ] || [ -f "$run/k6-measure.json" ] || { tail -20 "$run/k6-measure.log"; die "k6 failed"; }
+  local status=complete
+  [ $rc -eq 124 ] || [ $rc -eq 137 ] && status="stopped by the time limit (${limit_s}s)"
+  [ -f "$run/k6-measure.json" ] || status="failed (k6 exit $rc)"
+  meta_set "$run" status "$status"
+  [ -f "$run/k6-measure.json" ] || { tail -20 "$run/k6-measure.log"; die "k6 failed"; }
   db_stats collect "$run"
   cmd_report "$run"
 }

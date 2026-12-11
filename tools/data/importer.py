@@ -5,10 +5,13 @@
 - Times: every `*_at` field with an integer value is seconds relative to T0; T0 is fixed when the import starts and
   kept in the state file, so a resumed import uses the same T0.
 - Fields of labs after N are dropped (FIELDS below); entities of labs after N are skipped.
-- Resumable: the state file remembers the batches the service confirmed; they are not sent again.
+- Resumable: the state file remembers the batches the service confirmed; they are not sent again. The state is
+  bound to the dataset (its files' sha256), the lab and the batch size: if any of them changed, the batches it
+  remembers mean something else, and the import refuses to resume (reset the DB and import again).
+- A batch is done when the service answers 200 with `accepted` equal to the lines sent (replayed lines count).
 - Retries a failed batch (a connection error, a timeout, 5xx) with a backoff; 4xx stops the import.
 Stdlib only."""
-import argparse, datetime as dt, gzip, http.client, json, os, sys, threading, time
+import argparse, datetime as dt, gzip, hashlib, http.client, json, os, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor, FIRST_COMPLETED, wait
 from urllib.parse import urlparse
 
@@ -44,7 +47,7 @@ def post(url, path, body, ctype, timeout=300):
     finally:
         c.close()
 
-def send(url, entity, no, payload):
+def send(url, entity, no, n, payload):
     """Sends one batch until the service takes it. Returns the seconds it took."""
     for attempt in range(8):
         t = time.time()
@@ -52,7 +55,13 @@ def send(url, entity, no, payload):
             status, raw = post(url, f"/import/{entity}", payload, "application/x-ndjson")
         except (OSError, http.client.HTTPException) as e:
             status, raw = 0, str(e).encode()
-        if status == 200: return time.time() - t
+        if status == 200:
+            try: got = json.loads(raw).get("accepted")
+            except (ValueError, AttributeError): got = None
+            if got != n:
+                raise SystemExit(f"\n{entity} batch {no}: sent {n} lines, the service accepted {got!r}. Every line must be "
+                                 f"stored (a line already there counts as accepted): {raw[:300].decode(errors='replace')}")
+            return time.time() - t
         if 400 <= status < 500:
             raise SystemExit(f"\n{entity} batch {no}: HTTP {status}: {raw[:500].decode(errors='replace')}")
         wait_s = min(2 ** attempt, 30)
@@ -70,6 +79,19 @@ def batches(path, size, t0, drop):
                 yield no, len(buf), ("\n".join(buf) + "\n").encode(); no += 1; buf = []
         if buf: yield no, len(buf), ("\n".join(buf) + "\n").encode()
 
+def fingerprint(dataset, man):
+    """sha256 over the manifest's generator, version and the data files (the generator writes their sha256)."""
+    h = hashlib.sha256(f"{man.get('generator')}:{man.get('version')}".encode())
+    for e in man["entities"]:
+        d = e.get("sha256")
+        if d is None:                                  # a dataset from before the generator wrote them
+            f, d = hashlib.sha256(), None
+            with open(os.path.join(dataset, e["file"]), "rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""): f.update(chunk)
+            d = f.hexdigest()
+        h.update(f"{e['name']}:{d}".encode())
+    return h.hexdigest()[:16]
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("dataset"); ap.add_argument("state"); ap.add_argument("url")
@@ -79,11 +101,13 @@ def main():
     a = ap.parse_args()
     man = json.load(open(os.path.join(a.dataset, "manifest.json")))
     st = State(a.state)
-    if st.d.get("dataset") not in (None, man["scale"] + ":" + str(man["seed"])):
-        raise SystemExit(f"the state file is for another dataset ({st.d['dataset']}): reset the DB and remove {a.state}")
-    st.d.setdefault("dataset", man["scale"] + ":" + str(man["seed"]))
+    ident = {"dataset": f"{man['scale']}:{man['seed']}", "fingerprint": fingerprint(a.dataset, man), "lab": a.lab, "batch": a.batch}
+    for k, v in ident.items():
+        if st.d.get(k) not in (None, v):
+            raise SystemExit(f"the DB holds an import with another {k} ({st.d[k]}, now {v}): the batches it remembers do not "
+                             f"match. Reset the DB (poly db reset) and import again")
+        st.d[k] = v
     st.d.setdefault("t0", dt.datetime.now(dt.timezone.utc).isoformat())
-    st.d.setdefault("lab", a.lab)
     st.d.setdefault("entities", {})
     st.save()
     t0 = dt.datetime.fromisoformat(st.d["t0"])
@@ -114,7 +138,7 @@ def main():
             for no, n, payload in batches(os.path.join(a.dataset, ent["file"]), a.batch, t0, drop):
                 if no in done: continue
                 while len(running) >= a.jobs: reap(True)
-                running[pool.submit(send, a.url, name, no, payload)] = (no, n)
+                running[pool.submit(send, a.url, name, no, n, payload)] = (no, n)
                 now = time.time()
                 if now - last > 1:
                     el = now - t

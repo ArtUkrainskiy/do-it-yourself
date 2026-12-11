@@ -8,7 +8,13 @@
 //   WARMUP       "60s@50": duration and rate of the warm-up
 //   OUT          where handleSummary writes summary.json
 //   MAX_VUS      requests in flight at most (50); TIMEOUT per request (10s)
+//   LOAD_SEED    seed of Math.random in every VU (1): the same keys in the same order, run after run
+//
+// One iteration = ONE HTTP request: k6's constant-arrival-rate counts iterations, so a step "40rps" is 40
+// requests per second only if no iteration makes two. Scrolling (the next page) is an iteration of its own, with a
+// cursor the VU remembered from an earlier page (feed() below).
 import http from "k6/http";
+import { randomSeed } from "k6";
 import { SharedArray } from "k6/data";
 
 export const BASE = __ENV.BASE_URL || "http://localhost:8080";
@@ -18,6 +24,8 @@ const FILE = __ENV.SAMPLES || "/data/samples.json";
 export const samples = {};
 for (const k of ["authors", "readers", "tags", "posts", "countries"])
   samples[k] = new SharedArray(k, () => JSON.parse(open(FILE))[k] || []);
+
+randomSeed(+(__ENV.LOAD_SEED || 1) * 100003 + __VU);
 
 export const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
 
@@ -35,6 +43,9 @@ const MAX_VUS = +(__ENV.MAX_VUS || 50);
 const TIMEOUT = __ENV.TIMEOUT || "10s";
 
 function seconds(d) { const m = /^(\d+)(s|m)$/.exec(d); return m ? +m[1] * (m[2] === "m" ? 60 : 1) : 60; }
+// Steps do not overlap: after a step, its last requests get TIMEOUT to finish (gracefulStop), and the next step
+// starts only then. So MAX_VUS bounds the whole run, not each step.
+const GAP = seconds(TIMEOUT);
 
 // Scenarios: one constant-arrival-rate scenario per step, one after another; tagged with the step.
 // The dummy thresholds make k6 keep per-step, per-action sub-metrics in the summary.
@@ -43,7 +54,7 @@ export function options(actions) {
   if ((__ENV.PHASE || "measure") === "warmup") {
     const [dur, rate] = (__ENV.WARMUP || "60s@50").split("@");
     scenarios.warmup = { executor: "constant-arrival-rate", rate: +rate, timeUnit: "1s", duration: dur,
-                         preAllocatedVUs: Math.min(+rate, 50), maxVUs: MAX_VUS, gracefulStop: "10s", tags: { step: "warmup" } };
+                         preAllocatedVUs: Math.min(+rate, MAX_VUS), maxVUs: MAX_VUS, gracefulStop: TIMEOUT, tags: { step: "warmup" } };
     return { scenarios, discardResponseBodies: false, summaryTrendStats: ["p(50)", "p(95)", "p(99)", "max"] };
   }
   const rates = (__ENV.RATES || "50,100,200").split(",").map(Number), step = __ENV.STEP || "60s";
@@ -51,8 +62,8 @@ export function options(actions) {
   rates.forEach((rate, i) => {
     const name = `s${i + 1}_${rate}rps`;
     scenarios[name] = { executor: "constant-arrival-rate", rate, timeUnit: "1s", duration: step, startTime: `${start}s`,
-                        preAllocatedVUs: Math.min(rate, 100), maxVUs: MAX_VUS, gracefulStop: "10s", tags: { step: name } };
-    start += seconds(step);
+                        preAllocatedVUs: Math.min(rate, MAX_VUS), maxVUs: MAX_VUS, gracefulStop: TIMEOUT, tags: { step: name } };
+    start += seconds(step) + GAP;
     thresholds[`http_req_duration{step:${name}}`] = ["max>=0"];
     thresholds[`http_req_failed{step:${name}}`] = ["rate>=0"];
     thresholds[`dropped_iterations{scenario:${name}}`] = ["count>=0"];
@@ -72,6 +83,26 @@ export function get(path, action, params = {}) {
 export function post(path, body, action, headers = {}) {
   return http.post(BASE + path, JSON.stringify(body), { headers: Object.assign({ "Content-Type": "application/json" }, headers),
                                                          tags: { action }, timeout: TIMEOUT });
+}
+
+// A feed page: the first one, or — with probability `scroll` — the next page of a feed this VU saw before.
+const cursors = {};                                     // per VU: action -> [path, cursor]
+export function feed(path, action, scroll = 0.3, limit = 20) {
+  const sep = (p) => (p.includes("?") ? "&" : "?");
+  const saved = cursors[action];
+  let r;
+  if (saved && Math.random() < scroll) {
+    delete cursors[action];
+    path = saved[0];
+    r = get(`${path}${sep(path)}limit=${limit}&cursor=${encodeURIComponent(saved[1])}`, action);
+  } else {
+    r = get(`${path}${sep(path)}limit=${limit}`, action);
+  }
+  if (r.status === 200) {
+    const c = r.json("next_cursor");
+    if (c) cursors[action] = [path, c];
+  }
+  return r;
 }
 
 export function handleSummary(data) {
