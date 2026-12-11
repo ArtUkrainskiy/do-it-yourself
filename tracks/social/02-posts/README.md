@@ -61,7 +61,7 @@ through `POST /users`.
 | Stage | What is checked | Status |
 |---|---|---|
 | 1 — Correctness | the contract (~230 requests, 7 steps) | ready: `./poly check` |
-| 2 — Volume | 5M posts with skew: celebrities, viral hashtags, years of history. Same queries, now with EXPLAIN in hand | planned |
+| 2 — Volume | the history imported through `POST /import/...` (scale s: 50,000 users, 420,000 posts with celebrities and viral tags), then load in steps and a report | ready: `./poly import`, `./poly load` |
 
 ## Useful commands
 
