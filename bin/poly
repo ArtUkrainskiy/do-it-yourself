@@ -95,6 +95,9 @@ Stage 2 (volume and load, see docs/stage2.md):
                                       generate the history of the lab's theme (cached in .poly/data)
   poly import <lab> [--scale s|m|l] [--seed N] [--jobs N]
                                       send it to YOUR service through POST /import/... (resumes if interrupted)
+  poly snapshot save [name]           copy the data of the running DB (and broker) — after import, once
+  poly snapshot restore [name]        put it back: a clean imported state in a minute instead of a new import
+  poly snapshot list|rm <name>
   poly lint                           check that every lab has the required files
 
 <lab> can be given in full or in part: social/01-profiles, social/01, 01-profiles.
@@ -491,6 +494,75 @@ cmd_import() {
     python -I -u /work/tools/data/importer.py /data "/state/$(basename "$st")" "$(container_app_url)" --lab "$num" --jobs "$jobs" \
     || die "import stopped: fix and run it again — it resumes where it stopped"
   ok "imported"
+}
+
+# poly snapshot save|restore|list|rm [name]: docker volumes of the running DB and broker, copied while stopped.
+# The default name is the last import of the running engine (theme-scale-seed-engine[-broker]).
+SNAP_DIR="$ROOT/.poly/snapshots"
+volume_of() { case "$1" in postgres) echo sqlpolygon-pg-data ;; *) echo "sqlpolygon-$1-data" ;; esac; }
+snap_services() { running_of db; running_of queue || true; }
+snap_default_name() {
+  local e q f; e=$(running_of db) || die "no DB is running"
+  q=$(running_of queue || true)
+  f=$(ls -t "$STATE_DIR/import/"*"-$e.json" 2>/dev/null | head -1)
+  [ -n "$f" ] || die "nothing imported into $e yet: poly import <lab>, or give a name"
+  basename "$f" .json | sed "s/\$/${q:+-$q}/"
+}
+cmd_snapshot() {
+  local sub="${1:-list}"; shift || true
+  require_docker
+  local name="${1:-}" dir svc vol
+  case "$sub" in
+    list)
+      [ -d "$SNAP_DIR" ] && [ -n "$(ls -A "$SNAP_DIR" 2>/dev/null)" ] || { echo "no snapshots"; return; }
+      for dir in "$SNAP_DIR"/*/; do
+        printf '%-40s %8s  %s\n' "$(basename "$dir")" "$(du -sh "$dir" | cut -f1)" "$(sed -n 's/^saved=//p' "$dir/meta")"
+      done ;;
+    save)
+      [ -n "$name" ] || name=$(snap_default_name)
+      dir="$SNAP_DIR/$name"
+      [ -e "$dir" ] && die "snapshot $name exists: poly snapshot rm $name"
+      local svcs; svcs=$(snap_services)
+      mkdir -p "$dir"
+      note "stopping $(echo $svcs) to copy their data"
+      for svc in $svcs; do "${COMPOSE[@]}" --profile "$svc" stop "$svc" >/dev/null 2>&1; done
+      for svc in $svcs; do
+        vol=$(volume_of "$svc")
+        note "copying $vol"
+        docker run --rm -v "$vol:/v:ro" -v "$dir:/s" "$PY_IMAGE" \
+          sh -c "tar -C /v -cf - . | gzip -1 > /s/$svc.tar.gz && chown $(id -u):$(id -g) /s/$svc.tar.gz" || die "copy failed"
+      done
+      cp "$STATE_DIR/import/"*"-$(running_of db 2>/dev/null || echo none).json" "$dir/" 2>/dev/null || true
+      { echo "saved=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; echo "services=$(echo $svcs)"; } > "$dir/meta"
+      for svc in $svcs; do "${COMPOSE[@]}" --profile "$svc" start "$svc" >/dev/null 2>&1; wait_healthy "$svc"; done
+      ok "snapshot $name: $(du -sh "$dir" | cut -f1)" ;;
+    restore)
+      [ -n "$name" ] || name=$(snap_default_name)
+      dir="$SNAP_DIR/$name"
+      [ -f "$dir/meta" ] || die "no snapshot $name. See: poly snapshot list"
+      local svcs; svcs=$(sed -n 's/^services=//p' "$dir/meta")
+      for svc in $svcs; do
+        vol=$(volume_of "$svc")
+        note "restoring $svc"
+        "${COMPOSE[@]}" --profile "$svc" stop "$svc" >/dev/null 2>&1
+        docker run --rm -v "$vol:/v" -v "$dir:/s:ro" "$PY_IMAGE" \
+          sh -c "find /v -mindepth 1 -delete && tar -C /v -xzf /s/$svc.tar.gz" || die "restore failed"
+      done
+      for svc in $svcs; do
+        local other; other=$(running_of "$(kind_of "$svc")" || true)
+        [ -n "$other" ] && [ "$other" != "$svc" ] && "${COMPOSE[@]}" --profile "$other" stop "$other" >/dev/null 2>&1
+        "${COMPOSE[@]}" --profile "$svc" up -d "$svc" >/dev/null 2>&1 || die "compose up $svc failed"
+        wait_healthy "$svc"
+      done
+      mkdir -p "$STATE_DIR/import"; cp "$dir"/*.json "$STATE_DIR/import/" 2>/dev/null || true
+      local c; c=$(running_of cache || true)
+      [ -n "$c" ] && { cmd_svc cache reset >/dev/null; note "cache $c flushed: it does not match the restored data"; }
+      ok "restored $name — restart your service (its in-memory state does not match the data any more)" ;;
+    rm)
+      [ -n "$name" ] && [ -d "$SNAP_DIR/$name" ] || die "usage: poly snapshot rm <name> (see: poly snapshot list)"
+      rm -r -- "${SNAP_DIR:?}/$name"; ok "removed $name" ;;
+    *) die "usage: poly snapshot save|restore|list|rm [name]" ;;
+  esac
 }
 
 cmd_test() {
@@ -1082,6 +1154,7 @@ case "${1:-help}" in
   seed)  shift; cmd_seed "$@" ;;
   data)  shift; cmd_data "$@" ;;
   import) shift; cmd_import "$@" ;;
+  snapshot) shift; cmd_snapshot "$@" ;;
   test)  shift; cmd_test "$@" ;;
   check) shift; cmd_check "$@" ;;
   watch) shift; cmd_watch "$@" ;;
