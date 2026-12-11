@@ -1,0 +1,138 @@
+openapi: 3.1.0
+info:
+  title: Kadr API — lab 05 (home feed)
+  version: 1.0.0
+  description: |
+    The home feed: the first screen of the app and the most loaded endpoint in the product.
+
+    **The contracts of labs 01–04 still apply**; this file adds endpoints. `X-Viewer` and visibility are as in
+    lab 03; posts are the lab 04 posts with their counters.
+
+    ## What is in the feed of V
+
+    Posts that are visible to V (lab 03) and whose author is **V or someone V follows** (`following`, not
+    `requested`), created in the **last 30 days** (`created_at` within 30 × 24 hours of now). Sorted by
+    `created_at` desc, ties by `id` in a fixed order of your choice. Imported posts (with `created_at` in the
+    past) take their place by `created_at`, not at the top.
+
+    ## When changes show up
+
+    The feed may lag behind the rest of the API, but not by much and not for everything.
+
+    - **At once** (the very next request): V's own new post is in V's feed; V's own deleted post is gone.
+    - **Within 5 seconds**: everything else that changes the set of posts — a new post by someone V follows;
+      V follows someone (their posts from the last 30 days appear) or stops following (their posts go);
+      a post is deleted; an author is deleted (their posts go) or restored (they come back); a block.
+    - **Always current**: the content of each post in the feed — text, hashtags, counters, `liked_by_me`, the
+      author's username and display name — is the same as `GET /posts/{id}` would return now.
+
+    ## Pages
+
+    Cursor pagination. A cursor points to a position in the feed, not to an offset: posts that appear at the top
+    while V reads further down do not shift the next page — no repeats, no gaps among the posts that were
+    already there.
+
+    ## Errors
+
+    As in lab 03: `unauthorized` → 401, `validation` → 422.
+
+servers:
+  - url: http://localhost:8080
+
+tags:
+  - name: feed
+
+paths:
+  /feed:
+    get:
+      tags: [feed]
+      summary: The home feed of the viewer (viewer required), newest first.
+      parameters:
+        - $ref: "#/components/parameters/Viewer"
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+        - name: cursor
+          in: query
+          description: "`next_cursor` from the previous page; opaque. A broken cursor → 422."
+          schema: { type: string }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Post" }
+                  next_cursor:
+                    type: [string, "null"]
+                    description: null exactly when there are no more posts
+        "401": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+
+  /feed/new-count:
+    get:
+      tags: [feed]
+      summary: How many posts in the viewer's feed are newer than a moment — the "5 new posts" button.
+      description: |
+        `since` is the `created_at` of the post the app showed at the top. The answer counts the posts that are in
+        the feed now with `created_at` strictly after `since` — by the same rules and with the same lag as the
+        feed itself. Compare `created_at` as the API shows it, to the millisecond: the top post itself is not newer
+        than its own `created_at`.
+      parameters:
+        - $ref: "#/components/parameters/Viewer"
+        - name: since
+          in: query
+          required: true
+          description: RFC 3339 with an offset; missing or invalid → 422.
+          schema: { type: string, format: date-time }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [count]
+                properties:
+                  count: { type: integer }
+        "401": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+
+components:
+  parameters:
+    Viewer:
+      name: X-Viewer
+      in: header
+      required: true
+      schema: { type: string }
+
+  schemas:
+    Post:
+      description: The lab 04 post (lab 02 fields + like_count, comment_count, liked_by_me).
+      type: object
+      required: [id, author, text, hashtags, media, created_at, edited_at, like_count, comment_count, liked_by_me]
+      properties:
+        id: { type: string }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            fields: { type: object, additionalProperties: { type: string } }
+
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }

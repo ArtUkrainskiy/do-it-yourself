@@ -1,0 +1,29 @@
+# Steps of the lab: `./poly check` walks them in order and stops at the first red one.
+# Format: see tracks/social/01-profiles/lab.yaml. `requires:` — what `./poly start` brings up besides the DB.
+title: Home feed
+requires: db cache queue
+steps:
+  - id: feed
+    title: The feed
+    goal: GET /feed — own posts and those of accounts you follow, last 30 days, newest first, visibility, cursor.
+    tests: 10-feed
+  - id: changes
+    title: Changes reach the feed
+    goal: Follows, unfollows, deletes, blocks show up within 5 s; the content of every post is always current.
+    tests: 11-changes
+  - id: own
+    title: Read your writes
+    goal: Your own new post is in your feed at once, your own deleted post is gone at once.
+    tests: 12-own
+  - id: pages
+    title: Stable pages
+    goal: A cursor is a position — new posts on top and deletes do not shift the next page; ties are paged once.
+    tests: 13-pages
+  - id: new
+    title: N new posts
+    goal: GET /feed/new-count — how many posts in the feed are newer than the one on top.
+    tests: 14-new-count
+  - id: fanout
+    title: Many followers, many follows
+    goal: An author with 60 followers reaches every feed; a reader of 60 authors gets them merged in order.
+    tests: 15-fanout
