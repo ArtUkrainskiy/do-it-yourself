@@ -20,7 +20,8 @@ PROJECT="sqlpolygon"
 ENGINES=(postgres mysql mongo)
 CACHES=(valkey memcached)
 QUEUES=(redpanda rabbitmq nats)
-ALL_SERVICES=("${ENGINES[@]}" "${CACHES[@]}" "${QUEUES[@]}")
+MOCKS=(push)
+ALL_SERVICES=("${ENGINES[@]}" "${CACHES[@]}" "${QUEUES[@]}" "${MOCKS[@]}")
 HURL_IMAGE="ghcr.io/orange-opensource/hurl:7.1.0"
 PY_IMAGE="python:3.12-slim"
 APP_URL="${POLY_APP_URL:-http://localhost:8080}"
@@ -69,6 +70,13 @@ Cache and queue (labs that need them; `poly start` brings up what the lab needs)
   poly cache|queue shell              valkey-cli / rpk / rabbitmqctl / a shell in the container
   poly cache|queue reset              empty it (cache: flush; queue: recreate with no data)
 
+Mocks of external systems (labs that need them):
+  poly mock up|down|url [push]        the mock push gateway
+  poly mock logs [push] [-f]          every request it got
+  poly mock mode [push] ['{"fail_first": 2, "fail": "after"}']
+                                      show or set how it fails (fail_first, fail, delay_ms, down)
+  poly mock reset [push]              forget everything it received
+
 Working on a lab (the lab is remembered by `poly start`):
   poly check [lab] [-v] [--no-commit] run the lab's steps in order, stop at the first red one,
                                       offer to commit when a new step turns green
@@ -94,7 +102,8 @@ require_docker() { docker info >/dev/null 2>&1 || die "Docker is not running"; }
 # The running service of a kind (db | cache | queue), empty if none.
 running_of() {
   local kind="$1" s members
-  case "$kind" in db) members=" ${ENGINES[*]} " ;; cache) members=" ${CACHES[*]} " ;; queue) members=" ${QUEUES[*]} " ;; esac
+  case "$kind" in db) members=" ${ENGINES[*]} " ;; cache) members=" ${CACHES[*]} " ;; queue) members=" ${QUEUES[*]} " ;;
+                  mock) members=" ${MOCKS[*]} " ;; esac
   for s in $(docker ps --filter "label=com.docker.compose.project=$PROJECT" --format '{{.Label "com.docker.compose.service"}}'); do
     [[ "$members" == *" $s "* ]] && { echo "$s"; return 0; }
   done
@@ -106,6 +115,20 @@ kind_of() {
   case " ${ENGINES[*]} " in *" $1 "*) echo db; return ;; esac
   case " ${CACHES[*]} " in *" $1 "*) echo cache; return ;; esac
   case " ${QUEUES[*]} " in *" $1 "*) echo queue; return ;; esac
+  case " ${MOCKS[*]} " in *" $1 "*) echo mock; return ;; esac
+}
+
+# Is a service running (mocks may run several at once)?
+is_running() { [ -n "$(container_of "$1")" ]; }
+
+# Mock URL for the test containers (--variable push=...).
+mock_vars() {
+  local m url
+  for m in "${MOCKS[@]}"; do
+    url="http://127.0.0.1:$(port_of "$m" | cut -d' ' -f2)"
+    [ "$(uname -s)" = "Linux" ] || url="${url/127.0.0.1/host.docker.internal}"
+    printf -- '--variable %s=%s ' "$m" "$url"
+  done
 }
 
 need_engine() {
@@ -143,6 +166,7 @@ conn_url() {
     redpanda)  echo "127.0.0.1:${POLY_KAFKA_PORT:-19092}  (Kafka bootstrap server)" ;;
     rabbitmq)  echo "amqp://polygon:polygon@127.0.0.1:${POLY_RABBITMQ_PORT:-25672}/  (UI http://127.0.0.1:${POLY_RABBITMQ_UI_PORT:-25673}, polygon/polygon)" ;;
     nats)      echo "nats://127.0.0.1:${POLY_NATS_PORT:-14222}  (JetStream on)" ;;
+    push)      echo "http://127.0.0.1:${POLY_PUSH_PORT:-18090}/push  (mock push gateway; log: poly mock logs)" ;;
   esac
 }
 
@@ -156,6 +180,7 @@ port_of() {
     redpanda) echo "POLY_KAFKA_PORT ${POLY_KAFKA_PORT:-19092}" ;;
     rabbitmq) echo "POLY_RABBITMQ_PORT ${POLY_RABBITMQ_PORT:-25672}" ;;
     nats)     echo "POLY_NATS_PORT ${POLY_NATS_PORT:-14222}" ;;
+    push)     echo "POLY_PUSH_PORT ${POLY_PUSH_PORT:-18090}" ;;
   esac
 }
 
@@ -163,6 +188,7 @@ port_of() {
 svc_up() {
   local svc="$1" kind cur; kind=$(kind_of "$svc")
   cur=$(running_of "$kind")
+  [ "$kind" = mock ] && cur=""   # mocks run side by side
   if [ -n "$cur" ] && [ "$cur" != "$svc" ]; then
     note "stopping $cur (one $kind at a time)"
     "${COMPOSE[@]}" --profile "$cur" stop "$cur" >/dev/null 2>&1
@@ -219,14 +245,37 @@ cmd_svc() {
   esac
 }
 
+# poly mock <sub> [name]
+cmd_mock() {
+  local sub="${1:-}" m=push
+  shift || true
+  # the mock name is optional: poly mock logs -f == poly mock logs push -f
+  if [ $# -gt 0 ] && [ "$(kind_of "$1")" = mock ]; then m="$1"; shift; fi
+  set -- "$sub" "$m" "$@"
+  require_docker
+  case "$sub" in
+    up)    svc_up "$m" ;;
+    down)  "${COMPOSE[@]}" --profile "$m" rm -sf "$m" >/dev/null 2>&1; ok "$m stopped" ;;
+    url)   is_running "$m" || die "$m is not running: poly mock up $m"; conn_url "$m" ;;
+    logs)  is_running "$m" || die "$m is not running: poly mock up $m"; docker logs --tail 100 ${3:+"$3"} "$(container_of "$m")" ;;
+    mode)  is_running "$m" || die "$m is not running: poly mock up $m"
+           local port; port=$(port_of "$m" | cut -d' ' -f2)
+           if [ -n "${3:-}" ]; then curl -s -X PUT -H 'Content-Type: application/json' -d "$3" "http://127.0.0.1:$port/_mock/mode"
+           else curl -s "http://127.0.0.1:$port/_mock/mode"; fi; echo ;;
+    reset) "${COMPOSE[@]}" --profile "$m" restart "$m" >/dev/null 2>&1; wait_healthy "$m"; ok "$m forgot everything" ;;
+    *) die "usage: poly mock up|down|url|logs [-f]|mode [json]|reset [${MOCKS[*]// /|}]" ;;
+  esac
+}
+
 cmd_status() {
   require_docker
   local kind s any=0
-  for kind in db cache queue; do
-    s=$(running_of "$kind")
-    [ -n "$s" ] || continue
-    any=1
-    printf '%-6s %-10s %-9s %s\n' "$kind" "$s" "$(docker inspect -f '{{.State.Health.Status}}' "$(container_of "$s")")" "$(conn_url "$s")"
+  for kind in db cache queue mock; do
+    for s in $(case $kind in db) echo "${ENGINES[@]}";; cache) echo "${CACHES[@]}";; queue) echo "${QUEUES[@]}";; mock) echo "${MOCKS[@]}";; esac); do
+      is_running "$s" || continue
+      any=1
+      printf '%-6s %-10s %-9s %s\n' "$kind" "$s" "$(docker inspect -f '{{.State.Health.Status}}' "$(container_of "$s")")" "$(conn_url "$s")"
+    done
   done
   [ $any -eq 1 ] || echo "nothing is running"
   echo "app    $APP_URL"
@@ -413,7 +462,7 @@ cmd_test() {
   # shellcheck disable=SC2046
   docker run --rm $(docker_net_args) -v "$ROOT/tracks:/work/tracks:ro" "$HURL_IMAGE" \
     --test --jobs 1 --color --error-format long --max-time "${POLY_REQUEST_TIMEOUT:-10}" "${verbose[@]}" \
-    --variable "host=$(container_app_url)" --variable "run=$run" $(time_vars) \
+    --variable "host=$(container_app_url)" --variable "run=$run" $(time_vars) $(mock_vars) \
     "${files[@]}"
 }
 
@@ -459,7 +508,7 @@ cmd_lint() {
     done
     local k
     for k in $(lab_requires "$lab"); do
-      case "$k" in db|cache|queue) ;; *) warn "${lab#"$ROOT/"}/lab.yaml: requires: unknown '$k' (db, cache, queue)"; errors=$((errors+1)) ;; esac
+      case "$k" in db|cache|queue) ;; *) [ "$(kind_of "$k")" = mock ] || { warn "${lab#"$ROOT/"}/lab.yaml: requires: unknown '$k' (db, cache, queue, ${MOCKS[*]})"; errors=$((errors+1)); } ;; esac
     done
     ls "$lab"/tests/stage1/*.hurl >/dev/null 2>&1 \
       || { warn "${lab#"$ROOT/"}: no tests/stage1/*.hurl"; errors=$((errors+1)); }
@@ -590,7 +639,7 @@ run_step() {
     # shellcheck disable=SC2046
     docker run --rm $(docker_net_args) -v "$ROOT/tracks:/work/tracks:ro" "$HURL_IMAGE" \
       --test "${mode[@]}" --max-time "${POLY_REQUEST_TIMEOUT:-10}" "$@" \
-      --variable "host=$(container_app_url)" --variable "run=$run" $(time_vars) "${files[@]}" > "$out.part" 2>&1 || rc=$?
+      --variable "host=$(container_app_url)" --variable "run=$run" $(time_vars) $(mock_vars) "${files[@]}" > "$out.part" 2>&1 || rc=$?
     n=$(sed -n 's/^Executed requests: *\([0-9]*\).*/\1/p' "$out.part" | head -1)
     total=$((total + ${n:-0}))
     sed '/^Executed requests:/d' "$out.part" >> "$out"
@@ -914,6 +963,14 @@ cmd_start() {
       note "$(running_of $k) keeps running; this lab does not need a $k (poly $k down)"
     fi
   done
+  for k in "${MOCKS[@]}"; do
+    [[ "$req" == *" $k "* ]] || continue
+    svc_up "$k"
+    extra="$extra
+  $(printf '%-21s' "$k (mock):") $(conn_url "$k")"
+    hints="$hints
+    $(printf '%-32s' "./poly mock logs $k -f") what the $k mock receives"
+  done
   local lab_id="${rel#tracks/}"
   state_set lab "$lab_id"
   cat <<EOF
@@ -941,6 +998,7 @@ case "${1:-help}" in
   stop)   shift; cmd_db down "$@" ;;
   status) cmd_status ;;
   cache)  shift; cmd_svc cache "$@" ;;
+  mock)   shift; cmd_mock "$@" ;;
   queue)  shift; cmd_svc queue "$@" ;;
   setup)  shift; cmd_setup "$@" ;;
   doctor) cmd_doctor ;;

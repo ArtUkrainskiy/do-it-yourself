@@ -103,6 +103,7 @@ The plan and the open questions are in [BACKLOG.md](BACKLOG.md).
 ./poly uninstall             remove everything: containers, DB data, images (with confirmation)
 ./poly db up|down|status|url|shell|reset|logs
 ./poly cache|queue up|down|url|shell|reset
+./poly mock up|down|url|logs|mode|reset   mocks of external systems (the push gateway)
 ./poly check [-v]            step by step: what is green, what is next, commit on a new green step
 ./poly watch                 the same, re-run on service restart or code change
 ./poly labs                  list of labs
@@ -121,6 +122,7 @@ poly, bin/poly           the runner
 infra/compose.yml        PostgreSQL 17 / MySQL 8.4 / MongoDB 8.0 (replica set), equal CPU/RAM limits;
                          caches Valkey 8 / Memcached; queues Redpanda (Kafka API) / RabbitMQ 4 / NATS JetStream
 infra/db/*               configs: pg_stat_statements + auto_explain, slow log + performance_schema, profiler
+tools/mocks/push.py      a mock push gateway: records every call, fails on command (`poly mock mode`)
 tools/seed.py            loads reference data through the lab's API (the schema is yours, the harness does not know it)
 tracks/<theme>/<lab>/
   README.md              the task
@@ -147,6 +149,7 @@ The tests do not look at your schema. They check behaviour: correctness, integri
 | Redpanda (Kafka protocol) | `127.0.0.1:19092` | `POLY_KAFKA_PORT` |
 | RabbitMQ | `amqp://127.0.0.1:25672`, UI `http://127.0.0.1:25673` | `POLY_RABBITMQ_PORT`, `POLY_RABBITMQ_UI_PORT` |
 | NATS (JetStream) | `nats://127.0.0.1:14222` | `POLY_NATS_PORT` |
+| Push gateway (mock) | `http://127.0.0.1:18090/push` | `POLY_PUSH_PORT` |
 | your service | `http://localhost:8080` | `POLY_APP_URL` |
 
 Login/password `polygon` / `polygon`, database `polygon` (RabbitMQ too). One DB, one cache and one queue run
