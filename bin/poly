@@ -588,13 +588,17 @@ app_up() {
   port_busy "${port:-80}"
 }
 
-# Variables for tests that need dates relative to today (hurl has no date arithmetic):
-# {{ago_1d}}, {{ago_7d}}, {{ago_29d}}, {{ago_31d}} — now minus N days, RFC 3339 UTC.
+# Variables for tests that need times relative to now (hurl has no date arithmetic), RFC 3339 UTC:
+#   {{ago_1d}} {{ago_7d}} {{ago_29d}} {{ago_31d}} {{ago_23h}} {{ago_25h}} {{ago_49h}}
+#   {{ago_23h59m50s}} (expires in 10 s if it lives 24 h), {{in_10s}} {{in_8d}}
+# Computed when a step starts: keep time-sensitive requests at the start of their file.
 time_vars() {
-  local now d t; now=$(date -u +%s)
-  for d in 1 7 29 31; do
-    t=$((now - d * 86400))
-    printf -- '--variable ago_%sd=%s ' "$d" "$(date -u -d "@$t" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$t" +%Y-%m-%dT%H:%M:%SZ)"
+  local now spec name off t
+  now=$(date -u +%s)
+  for spec in ago_1d=-86400 ago_7d=-604800 ago_29d=-2505600 ago_31d=-2678400 ago_23h=-82800 ago_25h=-90000 \
+              ago_49h=-176400 ago_23h59m50s=-86390 in_10s=10 in_8d=691200; do
+    name=${spec%%=*}; off=${spec#*=}; t=$((now + off))
+    printf -- '--variable %s=%s ' "$name" "$(date -u -d "@$t" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$t" +%Y-%m-%dT%H:%M:%SZ)"
   done
 }
 

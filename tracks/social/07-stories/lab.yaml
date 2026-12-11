@@ -1,0 +1,30 @@
+# Steps of the lab: `./poly check` walks them in order and stops at the first red one.
+# Format: see tracks/social/01-profiles/lab.yaml. `requires:` — what `./poly start` brings up besides the DB.
+# Tests get times relative to the start of a step ({{ago_23h}}, {{in_10s}}, ...): see time_vars in bin/poly.
+title: 24-hour stories
+requires: db push
+steps:
+  - id: stories
+    title: Stories
+    goal: Create a story, who sees it (lab 03 rules + close friends), delete.
+    tests: 10-stories
+  - id: expiry
+    title: 24 hours
+    goal: Active from published_at for 24 h; imported old ones are never shown; one expires during the test.
+    tests: 11-expiry
+  - id: views
+    title: Who has seen it
+    goal: A view is recorded once; the author sees the viewers and view_count, for 48 h.
+    tests: 12-views
+  - id: tray
+    title: The tray
+    goal: GET /stories — own first, then authors with unseen stories, then the rest.
+    tests: 13-tray
+  - id: friends
+    title: Close friends
+    goal: The close friends list; a push to each friend who can see a close-friends story when it is published.
+    tests: 14-close-friends
+  - id: scheduled
+    title: Scheduled stories
+    goal: published_at in the future — invisible until then, published on time, the push at that moment and not before.
+    tests: 15-scheduled

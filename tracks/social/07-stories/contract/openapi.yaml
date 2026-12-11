@@ -1,0 +1,355 @@
+openapi: 3.1.0
+info:
+  title: Kadr API — lab 07 (24-hour stories)
+  version: 1.0.0
+  description: |
+    Stories: a photo or a short video that lives 24 hours. Who has seen it, a "close friends" audience, and
+    stories scheduled for later — with a push to close friends at the moment one is published.
+
+    **The contracts of labs 01–06 still apply**; this file adds endpoints. `X-Viewer`, visibility, blocks and
+    private accounts are as in lab 03; the push gateway is the one of lab 06.
+
+    ## Life of a story
+
+    `published_at` is set on creation: now, a moment in the past (stories imported from the old app), or a moment
+    in the future (a **scheduled** story). A story is **active** from `published_at` to `expires_at` =
+    `published_at` + 24 hours (start included, end excluded). Only active stories are shown; a story imported with
+    `published_at` more than 24 hours ago is accepted (201) and never shown. A scheduled story is shown from its
+    `published_at` — **within 2 seconds** after it — and until then only to its author, in the scheduled list.
+
+    ## Who sees a story
+
+    A story of A is visible to V while it is active and:
+
+    - V is A; or
+    - A's posts are visible to V (lab 03: not hidden, public or followed by V, no block either way), and the
+      audience is `everyone`, or it is `close_friends` and V is in A's close friends list **now**.
+
+    Anything else → 404 (for a story) or 403 `private` / 404 for a user's stories, exactly as for a user's posts in
+    lab 03. A deleted author's stories are not visible; they come back when the author is restored, if still active.
+
+    ## Views
+
+    `POST /stories/{id}/views` records that V has seen the story (once; again changes nothing; the author's own
+    view is not recorded). `seen` in a story is whether the viewer has seen it. Only the author sees `view_count`
+    and the list of viewers — while the story is active and for 24 hours after it expires (48 hours after
+    `published_at`); after that → 404. Deleted viewers are not listed or counted.
+
+    ## Close friends and push
+
+    `PUT /users/{u}/close-friends/{f}` — u adds f (any active user but u). When a `close_friends` story is
+    **published** — at creation if `published_at` is not in the future, else at `published_at` — every close friend
+    who can see it at that moment gets one push through the gateway (lab 06 rules: exactly once, retried with the
+    same key):
+
+    ```
+    {"user_id": "<friend id>", "type": "story", "text": "<author username> shared a story with close friends"}
+    ```
+
+    **Not before** `published_at`, and within 5 seconds after it. A story deleted before it is published, or a friend
+    removed from the list before that moment, gets no push. Imported stories (published in the past) send none.
+
+    ## Errors
+
+    As in lab 03: `unauthorized` → 401, `forbidden` / `private` → 403, `not_found` → 404, `validation` → 422.
+
+servers:
+  - url: http://localhost:8080
+
+tags:
+  - name: stories
+  - name: close friends
+
+paths:
+  /users/{username}/stories:
+    parameters:
+      - $ref: "#/components/parameters/Username"
+    post:
+      tags: [stories]
+      summary: Create a story by this user (as posts in lab 02, no viewer needed).
+      description: |
+        - `media` — one item as in lab 02; a `video` here is at most 60,000 ms.
+        - `audience` — `everyone` (default) or `close_friends`.
+        - `published_at` — optional, RFC 3339 with an offset: in the past (not before 2010-01-01) — an import; in the
+          future — at most 7 days ahead. Absent → now.
+        Unknown or deleted author → 404.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [media]
+              properties:
+                media: { type: object }
+                audience: { type: string, enum: [everyone, close_friends] }
+                published_at: { type: string, format: date-time }
+      responses:
+        "201": { $ref: "#/components/responses/Story" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+    get:
+      tags: [stories]
+      summary: The user's active stories visible to the viewer, oldest first.
+      parameters:
+        - $ref: "#/components/parameters/ViewerOptional"
+      responses:
+        "200": { $ref: "#/components/responses/StoryList" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /users/{username}/stories/scheduled:
+    parameters:
+      - $ref: "#/components/parameters/Username"
+      - $ref: "#/components/parameters/Viewer"
+    get:
+      tags: [stories]
+      summary: The user's stories that are not published yet, soonest first. Only the user (X-Viewer) may see it.
+      responses:
+        "200": { $ref: "#/components/responses/StoryList" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /stories:
+    get:
+      tags: [stories]
+      summary: The stories tray of the viewer (viewer required).
+      description: |
+        One entry per author with at least one active story visible to the viewer, among the viewer and the accounts
+        the viewer follows (`following`). Order: the viewer's own entry first; then authors with stories the viewer
+        has not seen; then the rest. Inside each part — by the latest `published_at` of the author's stories, newest
+        first, ties by username ascending (case-insensitive).
+      parameters:
+        - $ref: "#/components/parameters/Viewer"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [author, has_unseen, stories]
+                      properties:
+                        author: { $ref: "#/components/schemas/Author" }
+                        has_unseen: { type: boolean, description: false for the viewer's own entry }
+                        stories: { type: array, items: { $ref: "#/components/schemas/Story" }, description: oldest first }
+        "401": { $ref: "#/components/responses/Error" }
+
+  /stories/{id}:
+    parameters:
+      - $ref: "#/components/parameters/StoryId"
+    get:
+      tags: [stories]
+      summary: One story, if visible to the viewer (the author also sees their scheduled ones).
+      parameters:
+        - $ref: "#/components/parameters/ViewerOptional"
+      responses:
+        "200": { $ref: "#/components/responses/Story" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [stories]
+      summary: Delete a story (its author only, active or scheduled).
+      description: Not the author → 403. Unknown, already deleted or expired → 404.
+      parameters:
+        - $ref: "#/components/parameters/Viewer"
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /stories/{id}/views:
+    parameters:
+      - $ref: "#/components/parameters/StoryId"
+      - $ref: "#/components/parameters/Viewer"
+    post:
+      tags: [stories]
+      summary: The viewer has seen the story. Idempotent; a story the viewer cannot see → 404.
+      responses:
+        "204": { description: Recorded }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /stories/{id}/viewers:
+    parameters:
+      - $ref: "#/components/parameters/StoryId"
+      - $ref: "#/components/parameters/Viewer"
+      - name: limit
+        in: query
+        schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      - name: cursor
+        in: query
+        schema: { type: string }
+    get:
+      tags: [stories]
+      summary: Who has seen the story, the latest view first (ties by username desc). The author only.
+      description: Not the author → 403. More than 48 hours after `published_at`, or unknown → 404.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [username, display_name, viewed_at]
+                      properties:
+                        username: { type: string }
+                        display_name: { type: string }
+                        viewed_at: { type: string, format: date-time }
+                  next_cursor: { type: [string, "null"] }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+
+  /users/{username}/close-friends:
+    parameters:
+      - $ref: "#/components/parameters/Username"
+      - $ref: "#/components/parameters/Viewer"
+      - name: limit
+        in: query
+        schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      - name: cursor
+        in: query
+        schema: { type: string }
+    get:
+      tags: [close friends]
+      summary: The user's close friends, the latest added first (ties by username desc). Only the user may see it.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [username, display_name, added_at]
+                      properties:
+                        username: { type: string }
+                        display_name: { type: string }
+                        added_at: { type: string, format: date-time }
+                  next_cursor: { type: [string, "null"] }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /users/{username}/close-friends/{friend}:
+    parameters:
+      - $ref: "#/components/parameters/Username"
+      - name: friend
+        in: path
+        required: true
+        schema: { type: string }
+      - $ref: "#/components/parameters/Viewer"
+    put:
+      tags: [close friends]
+      summary: Add a close friend (the user only). Idempotent. Unknown or deleted friend → 404; oneself → 422.
+      responses:
+        "204": { description: Added }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [close friends]
+      summary: Remove a close friend. Idempotent (204 even if not in the list).
+      responses:
+        "204": { description: Removed }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+components:
+  parameters:
+    Username:
+      name: username
+      in: path
+      required: true
+      schema: { type: string }
+    StoryId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+    Viewer:
+      name: X-Viewer
+      in: header
+      required: true
+      schema: { type: string }
+    ViewerOptional:
+      name: X-Viewer
+      in: header
+      required: false
+      schema: { type: string }
+
+  schemas:
+    Author:
+      type: object
+      required: [username, display_name]
+      properties:
+        username: { type: string }
+        display_name: { type: string }
+    Story:
+      type: object
+      required: [id, author, media, audience, published_at, expires_at, seen, view_count]
+      properties:
+        id: { type: string }
+        author: { $ref: "#/components/schemas/Author" }
+        media: { type: object, description: as in lab 02 }
+        audience: { type: string, enum: [everyone, close_friends] }
+        published_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+        seen: { type: boolean, description: "the viewer has seen it; false for the author and for an anonymous viewer" }
+        view_count: { type: [integer, "null"], description: the author only; null for everyone else }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            fields: { type: object, additionalProperties: { type: string } }
+
+  responses:
+    Story:
+      description: A story
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Story" }
+    StoryList:
+      description: Stories
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [items]
+            properties:
+              items: { type: array, items: { $ref: "#/components/schemas/Story" } }
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
