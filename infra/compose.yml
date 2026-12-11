@@ -1,9 +1,12 @@
 # sqlpolygon — infrastructure.
 #
-# One engine at a time (the `profiles` match the engine names). Use it
-# through the runner rather than directly:
+# One DB, one cache and one queue at a time (the `profiles` match the
+# service names). Use it through the runner rather than directly:
 #
 #   bin/poly db up postgres      # or mysql / mongo
+#   bin/poly cache up valkey     # or memcached
+#   bin/poly queue up redpanda   # or rabbitmq / nats
+#   bin/poly start social/05     # whatever the lab needs (`requires:` in lab.yaml)
 #
 # All engines get the SAME CPU and memory limits, otherwise comparing them
 # is not fair. Ports bind to 127.0.0.1 only and are offset from the
@@ -13,6 +16,11 @@
 #   postgres  postgresql://polygon:polygon@127.0.0.1:15432/polygon
 #   mysql     mysql://polygon:polygon@127.0.0.1:13306/polygon
 #   mongo     mongodb://127.0.0.1:17017/polygon?directConnection=true
+#   valkey    redis://127.0.0.1:16379           (Redis protocol, any Redis client)
+#   memcached 127.0.0.1:21211
+#   redpanda  127.0.0.1:19092                   (Kafka protocol, any Kafka client)
+#   rabbitmq  amqp://polygon:polygon@127.0.0.1:25672/   UI http://127.0.0.1:25673
+#   nats      nats://127.0.0.1:14222            (JetStream on)
 #
 # Data is kept in named volumes `sqlpolygon-*` (it survives a restart).
 # Wipe it with `bin/poly db reset` (drops and recreates the database) or
@@ -23,6 +31,11 @@ name: sqlpolygon
 x-limits: &limits
   cpus: "${POLY_DB_CPUS:-2}"
   mem_limit: "${POLY_DB_MEM:-1g}"
+
+# Caches get the same memory for data, whichever you pick.
+x-cache-limits: &cache-limits
+  cpus: "1"
+  mem_limit: 160m
 
 services:
   postgres:
@@ -103,6 +116,100 @@ services:
       retries: 30
       start_period: 5s
 
+  # ───────── caches ─────────
+  valkey:
+    profiles: [valkey]
+    image: valkey/valkey:8.1.3-alpine
+    <<: *cache-limits
+    # A cache, not a store: no persistence; evicts the least recently used keys when full.
+    command: [valkey-server, --maxmemory, 64mb, --maxmemory-policy, allkeys-lru,
+              --save, "", --appendonly, "no"]
+    ports:
+      - "127.0.0.1:${POLY_VALKEY_PORT:-16379}:6379"
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  memcached:
+    profiles: [memcached]
+    image: memcached:1.6.39-alpine
+    <<: *cache-limits
+    command: [memcached, -m, "64"]
+    ports:
+      - "127.0.0.1:${POLY_MEMCACHED_PORT:-21211}:11211"
+    healthcheck:
+      test: ["CMD-SHELL", "echo version | nc -w 1 127.0.0.1 11211 | grep -q VERSION"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # ───────── queues ─────────
+  redpanda:
+    profiles: [redpanda]
+    image: redpandadata/redpanda:v25.2.4
+    cpus: "1"
+    mem_limit: 768m
+    # Kafka API. The external listener is advertised on the host port, so a client on the host
+    # gets back an address it can reach.
+    command:
+      - redpanda
+      - start
+      - --mode=dev-container
+      - --smp=1
+      - --memory=512M
+      - --overprovisioned
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr=internal://redpanda:9092,external://127.0.0.1:${POLY_KAFKA_PORT:-19092}
+    volumes:
+      - redpanda-data:/var/lib/redpanda/data
+    ports:
+      - "127.0.0.1:${POLY_KAFKA_PORT:-19092}:19092"
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -Eq 'Healthy:.+true'"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+      start_period: 5s
+
+  rabbitmq:
+    profiles: [rabbitmq]
+    image: rabbitmq:4.1.4-management-alpine
+    cpus: "1"
+    mem_limit: 512m
+    environment:
+      # the default guest user may only connect from inside the container
+      RABBITMQ_DEFAULT_USER: polygon
+      RABBITMQ_DEFAULT_PASS: polygon
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    ports:
+      - "127.0.0.1:${POLY_RABBITMQ_PORT:-25672}:5672"
+      - "127.0.0.1:${POLY_RABBITMQ_UI_PORT:-25673}:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 3s
+      timeout: 10s
+      retries: 40
+      start_period: 10s
+
+  nats:
+    profiles: [nats]
+    image: nats:2.11.9-alpine
+    cpus: "1"
+    mem_limit: 256m
+    command: [-js, -sd, /data, -m, "8222"]
+    volumes:
+      - nats-data:/data
+    ports:
+      - "127.0.0.1:${POLY_NATS_PORT:-14222}:4222"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8222/healthz?js-enabled-only=true | grep -q ok"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
 # Tools (hurl, seed) are started by the runner with `docker run`, not from here:
 # on Linux they need `--network host` to reach an app listening on localhost.
 
@@ -113,3 +220,9 @@ volumes:
     name: sqlpolygon-mysql-data
   mongo-data:
     name: sqlpolygon-mongo-data
+  redpanda-data:
+    name: sqlpolygon-redpanda-data
+  rabbitmq-data:
+    name: sqlpolygon-rabbitmq-data
+  nats-data:
+    name: sqlpolygon-nats-data

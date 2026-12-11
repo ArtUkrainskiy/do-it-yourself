@@ -18,10 +18,15 @@ fi
 COMPOSE=(docker compose -f "$ROOT/infra/compose.yml")
 PROJECT="sqlpolygon"
 ENGINES=(postgres mysql mongo)
+CACHES=(valkey memcached)
+QUEUES=(redpanda rabbitmq nats)
+ALL_SERVICES=("${ENGINES[@]}" "${CACHES[@]}" "${QUEUES[@]}")
 HURL_IMAGE="ghcr.io/orange-opensource/hurl:7.1.0"
 PY_IMAGE="python:3.12-slim"
 APP_URL="${POLY_APP_URL:-http://localhost:8080}"
 DEFAULT_DB="${POLY_DB:-postgres}"
+DEFAULT_CACHE="${POLY_CACHE:-valkey}"
+DEFAULT_QUEUE="${POLY_QUEUE:-redpanda}"
 
 # ───────────────────────── output ─────────────────────────
 die()  { printf '\033[31mpoly:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -34,15 +39,17 @@ usage() {
 poly — the sqlpolygon runner
 
 Getting started:
-  poly start <lab> [postgres|mysql|mongo]
-                                      one command: start the DB and show what to do in the lab
-  poly stop [--wipe]                  stop the DB (same as `poly db down`; data is kept unless --wipe)
-  poly setup [postgres|mysql|mongo|all]
-                                      check the environment and pull images of the chosen DB
-                                      (default: $POLY_DB) + tools
+  poly start <lab> [postgres|mysql|mongo] [valkey|memcached] [redpanda|rabbitmq|nats]
+                                      one command: start what the lab needs and show what to do
+  poly stop [--wipe]                  stop everything (data is kept unless --wipe)
+  poly setup [<service>...|all]       check the environment and pull images of the chosen services
+                                      (default: $POLY_DB) + tools; `poly start` pulls the rest
   poly doctor                         check Docker, ports and the service
   poly uninstall [--keep-images] [--yes]
                                       remove everything: containers, DB data, images
+
+Status:
+  poly status                         what is running (DB, cache, queue) and how to connect
 
 Database (one engine at a time):
   poly db up [postgres|mysql|mongo]   start the engine (stops the others; default $POLY_DB)
@@ -52,6 +59,15 @@ Database (one engine at a time):
   poly db shell                       psql / mysql / mongosh in the running engine
   poly db reset                       drop and recreate the `polygon` database
   poly db logs [-f]                   server log (slow queries, plans, deadlocks)
+
+Cache and queue (labs that need them; `poly start` brings up what the lab needs):
+  poly cache up [valkey|memcached]    start a cache (default $POLY_CACHE)
+  poly queue up [redpanda|rabbitmq|nats]
+                                      start a queue (default $POLY_QUEUE)
+  poly cache|queue down               stop it
+  poly cache|queue url                connection address for your app
+  poly cache|queue shell              valkey-cli / rpk / rabbitmqctl / a shell in the container
+  poly cache|queue reset              empty it (cache: flush; queue: recreate with no data)
 
 Working on a lab (the lab is remembered by `poly start`):
   poly check [lab] [-v] [--no-commit] run the lab's steps in order, stop at the first red one,
@@ -75,9 +91,21 @@ EOF
 # ───────────────────────── docker / engines ─────────────────────────
 require_docker() { docker info >/dev/null 2>&1 || die "Docker is not running"; }
 
-running_engine() {
-  docker ps --filter "label=com.docker.compose.project=$PROJECT" \
-            --format '{{.Label "com.docker.compose.service"}}' | head -1
+# The running service of a kind (db | cache | queue), empty if none.
+running_of() {
+  local kind="$1" s members
+  case "$kind" in db) members=" ${ENGINES[*]} " ;; cache) members=" ${CACHES[*]} " ;; queue) members=" ${QUEUES[*]} " ;; esac
+  for s in $(docker ps --filter "label=com.docker.compose.project=$PROJECT" --format '{{.Label "com.docker.compose.service"}}'); do
+    [[ "$members" == *" $s "* ]] && { echo "$s"; return 0; }
+  done
+  return 0
+}
+running_engine() { running_of db; }
+
+kind_of() {
+  case " ${ENGINES[*]} " in *" $1 "*) echo db; return ;; esac
+  case " ${CACHES[*]} " in *" $1 "*) echo cache; return ;; esac
+  case " ${QUEUES[*]} " in *" $1 "*) echo queue; return ;; esac
 }
 
 need_engine() {
@@ -102,15 +130,106 @@ wait_healthy() {
     [ "$status" = "healthy" ] && return 0
     sleep 2
   done
-  die "$svc did not become healthy in 180 s. Check: poly db logs"
+  die "$svc did not become healthy in 180 s. Check: docker logs $c"
 }
 
 conn_url() {
   case "$1" in
-    postgres) echo "postgresql://polygon:polygon@127.0.0.1:${POLY_PG_PORT:-15432}/polygon" ;;
-    mysql)    echo "mysql://polygon:polygon@127.0.0.1:${POLY_MYSQL_PORT:-13306}/polygon" ;;
-    mongo)    echo "mongodb://127.0.0.1:${POLY_MONGO_PORT:-17017}/polygon?directConnection=true" ;;
+    postgres)  echo "postgresql://polygon:polygon@127.0.0.1:${POLY_PG_PORT:-15432}/polygon" ;;
+    mysql)     echo "mysql://polygon:polygon@127.0.0.1:${POLY_MYSQL_PORT:-13306}/polygon" ;;
+    mongo)     echo "mongodb://127.0.0.1:${POLY_MONGO_PORT:-17017}/polygon?directConnection=true" ;;
+    valkey)    echo "redis://127.0.0.1:${POLY_VALKEY_PORT:-16379}" ;;
+    memcached) echo "127.0.0.1:${POLY_MEMCACHED_PORT:-21211}" ;;
+    redpanda)  echo "127.0.0.1:${POLY_KAFKA_PORT:-19092}  (Kafka bootstrap server)" ;;
+    rabbitmq)  echo "amqp://polygon:polygon@127.0.0.1:${POLY_RABBITMQ_PORT:-25672}/  (UI http://127.0.0.1:${POLY_RABBITMQ_UI_PORT:-25673}, polygon/polygon)" ;;
+    nats)      echo "nats://127.0.0.1:${POLY_NATS_PORT:-14222}  (JetStream on)" ;;
   esac
+}
+
+port_of() {
+  case "$1" in
+    postgres) echo "POLY_PG_PORT ${POLY_PG_PORT:-15432}" ;;
+    mysql)    echo "POLY_MYSQL_PORT ${POLY_MYSQL_PORT:-13306}" ;;
+    mongo)    echo "POLY_MONGO_PORT ${POLY_MONGO_PORT:-17017}" ;;
+    valkey)   echo "POLY_VALKEY_PORT ${POLY_VALKEY_PORT:-16379}" ;;
+    memcached) echo "POLY_MEMCACHED_PORT ${POLY_MEMCACHED_PORT:-21211}" ;;
+    redpanda) echo "POLY_KAFKA_PORT ${POLY_KAFKA_PORT:-19092}" ;;
+    rabbitmq) echo "POLY_RABBITMQ_PORT ${POLY_RABBITMQ_PORT:-25672}" ;;
+    nats)     echo "POLY_NATS_PORT ${POLY_NATS_PORT:-14222}" ;;
+  esac
+}
+
+# Start a service, stopping another one of the same kind (one DB, one cache, one queue at a time).
+svc_up() {
+  local svc="$1" kind cur; kind=$(kind_of "$svc")
+  cur=$(running_of "$kind")
+  if [ -n "$cur" ] && [ "$cur" != "$svc" ]; then
+    note "stopping $cur (one $kind at a time)"
+    "${COMPOSE[@]}" --profile "$cur" stop "$cur" >/dev/null 2>&1
+  fi
+  note "starting $svc"
+  "${COMPOSE[@]}" --profile "$svc" up -d "$svc" || die "compose up failed"
+  wait_healthy "$svc"
+  ok "$svc is ready: $(conn_url "$svc")"
+}
+
+# poly cache|queue <sub>
+cmd_svc() {
+  local kind="$1" sub="${2:-}"; shift 2 || shift $#
+  require_docker
+  local list def
+  if [ "$kind" = cache ]; then list=("${CACHES[@]}"); def="$DEFAULT_CACHE"; else list=("${QUEUES[@]}"); def="$DEFAULT_QUEUE"; fi
+  local cur; cur=$(running_of "$kind")
+  case "$sub" in
+    up)
+      local svc="${1:-$def}"
+      [[ " ${list[*]} " == *" $svc "* ]] || die "usage: poly $kind up <${list[*]// /|}>"
+      svc_up "$svc" ;;
+    down)
+      [ -n "$cur" ] || { ok "no $kind is running"; return 0; }
+      "${COMPOSE[@]}" --profile "$cur" stop "$cur" >/dev/null && "${COMPOSE[@]}" --profile "$cur" rm -f "$cur" >/dev/null
+      ok "$cur stopped" ;;
+    url)
+      [ -n "$cur" ] || die "no $kind is running. Start one: poly $kind up"
+      conn_url "$cur" ;;
+    shell)
+      [ -n "$cur" ] || die "no $kind is running. Start one: poly $kind up"
+      local c; c=$(container_of "$cur")
+      case "$cur" in
+        valkey)    docker exec -it "$c" valkey-cli ;;
+        memcached) note "memcached text protocol: try 'stats', 'get key'; Ctrl+C to leave"; docker exec -it "$c" nc 127.0.0.1 11211 ;;
+        redpanda)  note "rpk: 'rpk topic list', 'rpk topic consume <t> -n 5', 'rpk group list'"; docker exec -it "$c" bash ;;
+        rabbitmq)  note "'rabbitmqctl list_queues name messages consumers', UI: $(conn_url rabbitmq | sed 's/.*UI //; s/,.*//')"; docker exec -it "$c" sh ;;
+        nats)      note "monitoring: curl http://127.0.0.1:8222/jsz?streams=true (inside: wget -qO-)"; docker exec -it "$c" sh ;;
+      esac ;;
+    reset)
+      [ -n "$cur" ] || die "no $kind is running"
+      case "$cur" in
+        valkey)    docker exec "$(container_of valkey)" valkey-cli flushall >/dev/null ;;
+        memcached) docker exec "$(container_of memcached)" sh -c 'echo flush_all | nc -w 1 127.0.0.1 11211' >/dev/null ;;
+        redpanda|rabbitmq|nats)
+          note "recreating $cur with no data"
+          "${COMPOSE[@]}" --profile "$cur" rm -sfv "$cur" >/dev/null 2>&1
+          docker volume rm -f "sqlpolygon-$cur-data" >/dev/null
+          "${COMPOSE[@]}" --profile "$cur" up -d "$cur" >/dev/null || die "compose up failed"
+          wait_healthy "$cur" ;;
+      esac || die "reset failed"
+      ok "$cur is empty" ;;
+    *) die "usage: poly $kind up|down|url|shell|reset" ;;
+  esac
+}
+
+cmd_status() {
+  require_docker
+  local kind s any=0
+  for kind in db cache queue; do
+    s=$(running_of "$kind")
+    [ -n "$s" ] || continue
+    any=1
+    printf '%-6s %-10s %-9s %s\n' "$kind" "$s" "$(docker inspect -f '{{.State.Health.Status}}' "$(container_of "$s")")" "$(conn_url "$s")"
+  done
+  [ $any -eq 1 ] || echo "nothing is running"
+  echo "app    $APP_URL"
 }
 
 cmd_db() {
@@ -120,16 +239,7 @@ cmd_db() {
     up)
       local engine="${1:-$DEFAULT_DB}"
       [[ " ${ENGINES[*]} " == *" $engine "* ]] || die "usage: poly db up <postgres|mysql|mongo>"
-      local cur; cur=$(running_engine)
-      if [ -n "$cur" ] && [ "$cur" != "$engine" ]; then
-        note "stopping $cur (one engine at a time)"
-        "${COMPOSE[@]}" --profile "$cur" stop >/dev/null 2>&1
-      fi
-      note "starting $engine"
-      "${COMPOSE[@]}" --profile "$engine" up -d "$engine" || die "compose up failed"
-      wait_healthy "$engine"
-      ok "$engine is ready"
-      printf '   DB URL:   \033[1m%s\033[0m\n' "$(conn_url "$engine")"
+      svc_up "$engine"
       printf '   Shell:    \033[1m./poly db shell\033[0m\n'
       ;;
     down)
@@ -140,7 +250,7 @@ cmd_db() {
         *) die "usage: poly stop [--wipe]  (or: poly db down [--wipe])" ;;
       esac
       local profiles=() e
-      for e in "${ENGINES[@]}"; do profiles+=(--profile "$e"); done
+      for e in "${ALL_SERVICES[@]}"; do profiles+=(--profile "$e"); done
       if [ $wipe -eq 1 ]; then
         "${COMPOSE[@]}" "${profiles[@]}" down -v --remove-orphans
         ok "stopped, data deleted"
@@ -303,7 +413,7 @@ cmd_test() {
   # shellcheck disable=SC2046
   docker run --rm $(docker_net_args) -v "$ROOT/tracks:/work/tracks:ro" "$HURL_IMAGE" \
     --test --jobs 1 --color --error-format long --max-time "${POLY_REQUEST_TIMEOUT:-10}" "${verbose[@]}" \
-    --variable "host=$(container_app_url)" --variable "run=$run" \
+    --variable "host=$(container_app_url)" --variable "run=$run" $(time_vars) \
     "${files[@]}"
 }
 
@@ -346,6 +456,10 @@ cmd_lint() {
     lab="${lab%/}"
     for f in README.md walkthrough.md contract/openapi.yaml; do
       [ -f "$lab/$f" ] || { warn "${lab#"$ROOT/"}: no $f"; errors=$((errors+1)); }
+    done
+    local k
+    for k in $(lab_requires "$lab"); do
+      case "$k" in db|cache|queue) ;; *) warn "${lab#"$ROOT/"}/lab.yaml: requires: unknown '$k' (db, cache, queue)"; errors=$((errors+1)) ;; esac
     done
     ls "$lab"/tests/stage1/*.hurl >/dev/null 2>&1 \
       || { warn "${lab#"$ROOT/"}: no tests/stage1/*.hurl"; errors=$((errors+1)); }
@@ -425,6 +539,16 @@ app_up() {
   port_busy "${port:-80}"
 }
 
+# Variables for tests that need dates relative to today (hurl has no date arithmetic):
+# {{ago_1d}}, {{ago_7d}}, {{ago_29d}}, {{ago_31d}} — now minus N days, RFC 3339 UTC.
+time_vars() {
+  local now d t; now=$(date -u +%s)
+  for d in 1 7 29 31; do
+    t=$((now - d * 86400))
+    printf -- '--variable ago_%sd=%s ' "$d" "$(date -u -d "@$t" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$t" +%Y-%m-%dT%H:%M:%SZ)"
+  done
+}
+
 # The `tests` of a step as groups, one per line: "seq <files>" run one after another, "par <files>" run at
 # the same time (a race). In lab.yaml a parallel group is in brackets and may use globs:
 #   tests: 14-race-setup [race/like-*] 14-race-check
@@ -466,7 +590,7 @@ run_step() {
     # shellcheck disable=SC2046
     docker run --rm $(docker_net_args) -v "$ROOT/tracks:/work/tracks:ro" "$HURL_IMAGE" \
       --test "${mode[@]}" --max-time "${POLY_REQUEST_TIMEOUT:-10}" "$@" \
-      --variable "host=$(container_app_url)" --variable "run=$run" "${files[@]}" > "$out.part" 2>&1 || rc=$?
+      --variable "host=$(container_app_url)" --variable "run=$run" $(time_vars) "${files[@]}" > "$out.part" 2>&1 || rc=$?
     n=$(sed -n 's/^Executed requests: *\([0-9]*\).*/\1/p' "$out.part" | head -1)
     total=$((total + ${n:-0}))
     sed '/^Executed requests:/d' "$out.part" >> "$out"
@@ -646,18 +770,15 @@ cmd_doctor() {
   [ "${BASH_VERSINFO[0]}" -ge 4 ] && ok "bash $BASH_VERSION" \
     || warn "bash $BASH_VERSION — version 4+ is recommended (macOS: brew install bash)"
 
-  local running; running=$(running_engine 2>/dev/null)
-  local e port var
-  for e in "${ENGINES[@]}"; do
-    case "$e" in
-      postgres) var=POLY_PG_PORT;    port=${POLY_PG_PORT:-15432} ;;
-      mysql)    var=POLY_MYSQL_PORT; port=${POLY_MYSQL_PORT:-13306} ;;
-      mongo)    var=POLY_MONGO_PORT; port=${POLY_MONGO_PORT:-17017} ;;
-    esac
-    if [ "$running" = "$e" ]; then ok "$e is running on :$port"
+  local running; running=" $(running_of db) $(running_of cache) $(running_of queue) "
+  local e port var free=()
+  for e in "${ALL_SERVICES[@]}"; do
+    read -r var port < <(port_of "$e")
+    if [[ "$running" == *" $e "* ]]; then ok "$e is running on :$port"
     elif port_busy "$port"; then warn "port $port ($e) is taken by another process — change $var in .env"; bad=1
-    else ok "port $port ($e) is free"; fi
+    else free+=("$port"); fi
   done
+  [ ${#free[@]} -eq 0 ] || ok "ports are free: ${free[*]}"
   if [ -n "$(docker images -q "$HURL_IMAGE" 2>/dev/null)" ]; then ok "images are pulled"
   else note "images are not pulled yet — './poly setup' pulls them in advance"; fi
   local app_port; app_port=$(echo "$APP_URL" | sed -E 's#.*:([0-9]+).*#\1#')
@@ -667,12 +788,15 @@ cmd_doctor() {
 }
 
 cmd_setup() {
-  local engine="${1:-$DEFAULT_DB}" engines=()
-  case "$engine" in
-    all) engines=("${ENGINES[@]}") ;;
-    postgres|mysql|mongo) engines=("$engine") ;;
-    *) die "usage: poly setup [postgres|mysql|mongo|all]" ;;
-  esac
+  local engines=() a engine=""
+  [ $# -gt 0 ] || set -- "$DEFAULT_DB"
+  for a in "$@"; do
+    if [ "$a" = all ]; then engines=("${ALL_SERVICES[@]}"); continue; fi
+    [ -n "$(kind_of "$a")" ] || die "usage: poly setup [<service>...|all]; services: ${ALL_SERVICES[*]}"
+    engines+=("$a")
+    [ "$(kind_of "$a")" = db ] && [ -z "$engine" ] && engine="$a"
+  done
+  engine="${engine:-$DEFAULT_DB}"
   cmd_doctor || die "fix the problems above and run again"
   note "pulling images: ${engines[*]} + test tools"
   local e img images=()
@@ -683,13 +807,10 @@ cmd_setup() {
     docker pull -q "$img" >/dev/null && ok "$img" || die "failed to pull $img"
   done
   if [ ! -f "$ROOT/.env" ]; then
-    local def="$DEFAULT_DB"
-    [ "$engine" != all ] && def="$engine"
-    sed "s/^POLY_DB=.*/POLY_DB=$def/" "$ROOT/.env.example" > "$ROOT/.env"
-    ok "created .env (default DB: $def)"
+    sed "s/^POLY_DB=.*/POLY_DB=$engine/" "$ROOT/.env.example" > "$ROOT/.env"
+    ok "created .env (default DB: $engine)"
   fi
-  local next="$engine"; [ "$engine" = all ] && next="$DEFAULT_DB"
-  ok "ready. Next: ./poly start social/01 $next"
+  ok "ready. Next: ./poly start social/01 $engine"
 }
 
 cmd_uninstall() {
@@ -710,7 +831,7 @@ cmd_uninstall() {
   networks=$(docker network ls --filter "label=com.docker.compose.project=$PROJECT" --format '{{.Name}}')
   if [ $keep_images -eq 0 ]; then
     local all=()
-    for e in "${ENGINES[@]}"; do all+=($("${COMPOSE[@]}" --profile "$e" config --images "$e")); done
+    for e in "${ALL_SERVICES[@]}"; do all+=($("${COMPOSE[@]}" --profile "$e" config --images "$e")); done
     all+=("$HURL_IMAGE" "$PY_IMAGE")
     for img in "${all[@]}"; do
       [ -n "$(docker images -q "$img" 2>/dev/null)" ] || continue
@@ -739,6 +860,7 @@ cmd_uninstall() {
     echo "  images ($size): ${images[*]}"
   fi
   echo "Untouched: the repo folder, .env, solutions/ and other Docker projects."
+  [ -n "$volumes" ] && echo "(volumes include the queues' data)"
 
   if [ $yes -eq 0 ]; then
     [ -t 0 ] || die "non-interactive mode: add --yes"
@@ -756,37 +878,59 @@ cmd_uninstall() {
   ok "done. To start again: ./poly setup"
 }
 
+# The kinds of services a lab needs: `requires: db cache queue` in lab.yaml (default: db).
+lab_requires() {
+  local r=""
+  [ -f "$1/lab.yaml" ] && r=$(sed -n 's/^requires: *//p' "$1/lab.yaml" | tr -d '[],')
+  echo "${r:-db}"
+}
+
 cmd_start() {
-  local id="" engine=""
+  local id="" engine="" cache="" queue=""
   while [ $# -gt 0 ]; do
-    case "$1" in
-      postgres|mysql|mongo) engine="$1" ;;
+    case "$(kind_of "$1")" in
+      db) engine="$1" ;; cache) cache="$1" ;; queue) queue="$1" ;;
       *) id="$1" ;;
     esac
     shift
   done
   engine="${engine:-$DEFAULT_DB}"
   local lab; lab=$(resolve_lab "$id") || exit 1
-  local rel="${lab#"$ROOT/"}" title
+  local rel="${lab#"$ROOT/"}" title req
   title=$(grep -m1 '^# ' "$lab/README.md" | sed 's/^# //')
-  cmd_db up "$engine" || exit 1
+  req=" $(lab_requires "$lab") "
+  require_docker
+  svc_up "$engine"
+  local extra="" hints="" k
+  for k in cache queue; do
+    local want; [ $k = cache ] && want="${cache:-$DEFAULT_CACHE}" || want="${queue:-$DEFAULT_QUEUE}"
+    if [[ "$req" == *" $k "* ]]; then
+      svc_up "$want"
+      extra="$extra
+  $(printf '%-21s' "$k ($want):") $(conn_url "$want")"
+      hints="$hints
+    $(printf '%-32s' "./poly $k shell") console of the $k ($want)"
+    elif [ -n "$(running_of $k)" ]; then
+      note "$(running_of $k) keeps running; this lab does not need a $k (poly $k down)"
+    fi
+  done
   local lab_id="${rel#tracks/}"
   state_set lab "$lab_id"
   cat <<EOF
 
-$(printf '\033[1m%s\033[0m' "$title")  ($lab_id, DB: $engine)
+$(printf '\033[1m%s\033[0m' "$title")  ($lab_id, needs: $(echo $req))
 
   Task:          $rel/README.md
   Contract:      $rel/contract/openapi.yaml
   Reference data: $rel/fixtures/
-  DB for your service:  $(conn_url "$engine")
+  DB for your service:  $(conn_url "$engine")$extra
   Your service should answer at: $APP_URL  (GET /health → 200)
 
   Next:
     ./poly check                     check your progress step by step (or keep ./poly watch open)
     ./poly test $lab_id        all contract tests at once
     ./poly db shell                  console of the DB
-    ./poly db reset                  start over with an empty DB
+    ./poly db reset                  start over with an empty DB$hints
     ./poly solve $lab_id       walkthrough — LAST
 EOF
 }
@@ -795,6 +939,9 @@ EOF
 case "${1:-help}" in
   start)  shift; cmd_start "$@" ;;
   stop)   shift; cmd_db down "$@" ;;
+  status) cmd_status ;;
+  cache)  shift; cmd_svc cache "$@" ;;
+  queue)  shift; cmd_svc queue "$@" ;;
   setup)  shift; cmd_setup "$@" ;;
   doctor) cmd_doctor ;;
   uninstall) shift; cmd_uninstall "$@" ;;

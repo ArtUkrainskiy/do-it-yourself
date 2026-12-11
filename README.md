@@ -94,12 +94,15 @@ The plan and the open questions are in [BACKLOG.md](BACKLOG.md).
 ## Commands
 
 ```
-./poly start <lab> [db]      start the DB and show the task
-./poly stop [--wipe]         stop the DB (data is kept; --wipe deletes it)
-./poly setup [db|all]        prepare the environment (images of the chosen DB or all)
+./poly start <lab> [db] [cache] [queue]
+                             start what the lab needs and show the task
+./poly stop [--wipe]         stop everything (data is kept; --wipe deletes it)
+./poly status                what is running and how to connect
+./poly setup [service|all]   prepare the environment (images of the chosen services or all)
 ./poly doctor                check the environment
 ./poly uninstall             remove everything: containers, DB data, images (with confirmation)
 ./poly db up|down|status|url|shell|reset|logs
+./poly cache|queue up|down|url|shell|reset
 ./poly check [-v]            step by step: what is green, what is next, commit on a new green step
 ./poly watch                 the same, re-run on service restart or code change
 ./poly labs                  list of labs
@@ -115,12 +118,14 @@ the template is `.env.example`.
 
 ```
 poly, bin/poly           the runner
-infra/compose.yml        PostgreSQL 17 / MySQL 8.4 / MongoDB 8.0 (replica set), equal CPU/RAM limits
+infra/compose.yml        PostgreSQL 17 / MySQL 8.4 / MongoDB 8.0 (replica set), equal CPU/RAM limits;
+                         caches Valkey 8 / Memcached; queues Redpanda (Kafka API) / RabbitMQ 4 / NATS JetStream
 infra/db/*               configs: pg_stat_statements + auto_explain, slow log + performance_schema, profiler
 tools/seed.py            loads reference data through the lab's API (the schema is yours, the harness does not know it)
 tracks/<theme>/<lab>/
   README.md              the task
-  lab.yaml               steps: which tests and which reference data each one needs
+  lab.yaml               steps: which tests and which reference data each one needs;
+                         `requires:` what to start besides the DB; [files] in brackets run in parallel
   contract/openapi.yaml  the contract
   fixtures/              raw reference data + seed.json (which requests load it)
   tests/stageN/*.hurl    contract tests (black box over HTTP)
@@ -137,10 +142,16 @@ The tests do not look at your schema. They check behaviour: correctness, integri
 | PostgreSQL | `127.0.0.1:15432` | `POLY_PG_PORT` |
 | MySQL | `127.0.0.1:13306` | `POLY_MYSQL_PORT` |
 | MongoDB | `127.0.0.1:17017` | `POLY_MONGO_PORT` |
+| Valkey (Redis protocol) | `redis://127.0.0.1:16379` | `POLY_VALKEY_PORT` |
+| Memcached | `127.0.0.1:21211` | `POLY_MEMCACHED_PORT` |
+| Redpanda (Kafka protocol) | `127.0.0.1:19092` | `POLY_KAFKA_PORT` |
+| RabbitMQ | `amqp://127.0.0.1:25672`, UI `http://127.0.0.1:25673` | `POLY_RABBITMQ_PORT`, `POLY_RABBITMQ_UI_PORT` |
+| NATS (JetStream) | `nats://127.0.0.1:14222` | `POLY_NATS_PORT` |
 | your service | `http://localhost:8080` | `POLY_APP_URL` |
 
-Login/password `polygon` / `polygon`, database `polygon`. One engine runs at a time
-(`./poly db up mysql` stops postgres); the data of each is kept in its own volume between runs.
+Login/password `polygon` / `polygon`, database `polygon` (RabbitMQ too). One DB, one cache and one queue run
+at a time (`./poly db up mysql` stops postgres); the data of each DB and queue is kept in its own volume between
+runs. Caches keep nothing: they start empty and evict when full (64 MB).
 
 On Linux, test containers use `--network host`. On macOS/Windows they reach the service via
 `host.docker.internal`, so there **the service must listen on `0.0.0.0`**, not on `127.0.0.1`.
