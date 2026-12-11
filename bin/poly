@@ -98,6 +98,9 @@ Stage 2 (volume and load, see docs/stage2.md):
   poly snapshot save [name]           copy the data of the running DB (and broker) — after import, once
   poly snapshot restore [name]        put it back: a clean imported state in a minute instead of a new import
   poly snapshot list|rm <name>
+  poly load <lab> [--scale s] [--rates 10,20,40] [--step 30s] [--warmup 20s@10]
+                                      warm-up, then load in steps (k6, an open model); the report is saved
+  poly report [<run>] [--compare <run>]  show a run's report (default: the last one)
   poly lint                           check that every lab has the required files
 
 <lab> can be given in full or in part: social/01-profiles, social/01, 01-profiles.
@@ -563,6 +566,129 @@ cmd_snapshot() {
       rm -r -- "${SNAP_DIR:?}/$name"; ok "removed $name" ;;
     *) die "usage: poly snapshot save|restore|list|rm [name]" ;;
   esac
+}
+
+# ───────────────────────── stage 2: load and report ─────────────────────────
+K6_IMAGE="grafana/k6:2.4.0"
+RUNS_DIR="$ROOT/.poly/runs"
+
+# DB statistics around the measured window: reset before, collect after (db.json in the run dir)
+db_stats() {
+  local what="$1" run="$2" e c; e=$(running_of db) || return 0; c=$(container_of "$e")
+  case "$e:$what" in
+    postgres:reset) docker exec "$c" psql -qAt -U polygon -d polygon -c "SELECT pg_stat_statements_reset()" >/dev/null ;;
+    postgres:collect)
+      docker exec "$c" psql -qAt -U polygon -d polygon -c "
+        WITH s AS (SELECT * FROM pg_stat_statements WHERE dbid = (SELECT oid FROM pg_database WHERE datname = 'polygon')
+                     AND query NOT LIKE '%pg_stat_statements%')
+        SELECT json_build_object('calls', (SELECT coalesce(sum(calls), 0) FROM s),
+          'note', 'pg_stat_statements; BEGIN/COMMIT count as statements',
+          'top', (SELECT json_agg(t) FROM (SELECT left(query, 400) AS query, calls, round(total_exec_time::numeric, 1) AS total_ms,
+                  round(mean_exec_time::numeric, 3) AS mean_ms, rows FROM s ORDER BY total_exec_time DESC LIMIT 15) t))" > "$run/db.json" ;;
+    mysql:reset) docker exec "$c" mysql -uroot -proot -e "TRUNCATE performance_schema.events_statements_summary_by_digest" 2>/dev/null ;;
+    mysql:collect)
+      docker exec "$c" mysql -uroot -proot -N -e "
+        SELECT JSON_OBJECT('calls', (SELECT COALESCE(SUM(COUNT_STAR), 0) FROM performance_schema.events_statements_summary_by_digest WHERE SCHEMA_NAME = 'polygon'),
+          'note', 'performance_schema digests; rows = rows examined',
+          'top', (SELECT JSON_ARRAYAGG(JSON_OBJECT('query', LEFT(DIGEST_TEXT, 400), 'calls', COUNT_STAR, 'total_ms', ROUND(SUM_TIMER_WAIT / 1e9, 1),
+                  'mean_ms', ROUND(AVG_TIMER_WAIT / 1e9, 3), 'rows', SUM_ROWS_EXAMINED))
+                  FROM (SELECT * FROM performance_schema.events_statements_summary_by_digest WHERE SCHEMA_NAME = 'polygon'
+                        ORDER BY SUM_TIMER_WAIT DESC LIMIT 15) d))" 2>/dev/null > "$run/db.json" ;;
+    mongo:reset)
+      docker exec "$c" mongosh --quiet polygon --eval '
+        db.setProfilingLevel(0); db.system.profile.drop(); db.setProfilingLevel(1, { slowms: 20 });
+        print(JSON.stringify(db.serverStatus().opcounters))' > "$run/mongo-ops-before.json" ;;
+    mongo:collect)
+      docker exec "$c" mongosh --quiet polygon --eval '
+        const b = '"$(cat "$run/mongo-ops-before.json")"', a = db.serverStatus().opcounters;
+        const calls = ["query", "getmore", "insert", "update", "delete"].reduce((s, k) => s + (Number(a[k]) - Number(b[k])), 0);
+        const top = db.system.profile.aggregate([
+          { $group: { _id: { ns: "$ns", op: "$op", plan: "$planSummary" }, calls: { $sum: 1 }, total_ms: { $sum: "$millis" },
+                      rows: { $sum: "$docsExamined" } } }, { $sort: { total_ms: -1 } }, { $limit: 15 }]).toArray()
+          .map(t => ({ query: `${t._id.op} ${t._id.ns} ${t._id.plan || ""}`, calls: t.calls, total_ms: t.total_ms,
+                       mean_ms: t.total_ms / t.calls, rows: t.rows }));
+        print(JSON.stringify({ calls, note: "opcounters; only operations slower than 20 ms are listed (profiler level 1); rows = docs examined", top }))' > "$run/db.json" ;;
+  esac
+}
+
+cmd_load() {
+  local rates="10,20,40" step="30s" warmup="20s@10" args=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --rates) rates="${2:-}"; shift 2 ;;
+      --step) step="${2:-}"; shift 2 ;;
+      --warmup) warmup="${2:-}"; shift 2 ;;
+      *) args+=("$1"); shift ;;
+    esac
+  done
+  data_args "${args[@]}"
+  require_docker; check_app
+  local engine; engine=$(running_of db) || die "no DB is running: poly db up"
+  [ -f "$lab/load/stage2.js" ] || die "$(basename "$lab") has no stage 2 load yet"
+  local ds; ds=$(dataset_dir)
+  [ -f "$ds/manifest.json" ] || die "no dataset $theme/$scale-$seed: poly import $(basename "$lab") --scale $scale"
+  [ -f "$STATE_DIR/import/$theme-$scale-$seed-$engine.json" ] \
+    || warn "nothing says $theme/$scale-$seed is imported into $engine — the load reads keys that may not exist"
+  docker run --rm --user "$(id -u):$(id -g)" -v "$ROOT/tools:/work/tools:ro" -v "$ds:/data" "$PY_IMAGE" \
+    python -I /work/tools/data/samples.py /data || die "samples failed"
+  local run; run="$RUNS_DIR/$(basename "$lab")/$(date -u +%Y%m%d-%H%M%S)"
+  mkdir -p "$run"
+  local step_s=${step%s}; [[ "$step" == *m ]] && step_s=$(( ${step%m} * 60 ))
+  printf '{"run": "%s", "lab": "%s", "engine": "%s", "dataset": "%s/%s-%s", "rates": "%s", "step": "%s", "step_seconds": %s, "warmup": "%s", "started": "%s"}\n' \
+    "$(basename "$run")" "$(basename "$lab")" "$engine" "$theme" "$scale" "$seed" "$rates" "$step" "$step_s" "$warmup" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$run/meta.json"
+  # k6 is capped (CPU, memory, requests in flight, a hard time limit): a slow service must not take the machine down
+  local limit_s=$(( step_s * $(echo "$rates" | tr ',' '\n' | grep -c .) + 120 ))
+  local k6=(timeout --kill-after=15 "$limit_s" docker run --rm --init --name poly-k6 --user "$(id -u):$(id -g)" $(docker_net_args) --cpus "${POLY_K6_CPUS:-0.5}" --memory "${POLY_K6_MEMORY:-384m}" --memory-swap "${POLY_K6_MEMORY:-384m}"
+            -v "$ROOT/tools:/work/tools:ro" -v "$lab:/work/lab:ro" -v "$ds:/data:ro" -v "$run:/out"
+            -e "BASE_URL=$(container_app_url)" -e SAMPLES=/data/samples.json -e OUT=/out
+            -e "RATES=$rates" -e "STEP=$step" -e "WARMUP=$warmup" -e "MAX_VUS=${POLY_K6_MAX_VUS:-50}")
+  if [ "$warmup" != "0" ]; then
+    note "warm-up ${warmup%@*} at ${warmup#*@} rps (not measured)"
+    "${k6[@]}" -e PHASE=warmup "$K6_IMAGE" run --quiet --summary-mode disabled /work/lab/load/stage2.js >/dev/null 2>"$run/k6-warmup.log" \
+      || { docker rm -f poly-k6 >/dev/null 2>&1; tail -20 "$run/k6-warmup.log"; die "k6 warm-up failed"; }
+  fi
+  db_stats reset "$run"
+  local containers; containers=$(for k in db cache queue; do s=$(running_of "$k") && container_of "$s"; done)
+  local sampler=""
+  if [ -n "$containers" ]; then
+    ( for _ in $(seq 1 $(( limit_s / 3 ))); do   # bounded, with a pause: never a busy loop
+        docker stats --no-stream --format '{{.Name}},{{.CPUPerc}},{{.MemUsage}}' $containers >> "$run/docker.csv" 2>/dev/null || break
+        sleep 1
+      done ) &
+    sampler=$!
+    trap 'kill $sampler 2>/dev/null; docker rm -f poly-k6 >/dev/null 2>&1' EXIT
+  fi
+  note "load: $rates rps, $step each (an open model: the rate does not wait for your service)"
+  "${k6[@]}" -e PHASE=measure "$K6_IMAGE" run --quiet /work/lab/load/stage2.js >/dev/null 2>"$run/k6-measure.log"
+  local rc=$?
+  docker rm -f poly-k6 >/dev/null 2>&1   # `timeout` stops the docker client, not the container
+  [ -n "$sampler" ] && { kill "$sampler" 2>/dev/null; wait "$sampler" 2>/dev/null; trap - EXIT; }
+  [ $rc -eq 0 ] || [ -f "$run/k6-measure.json" ] || { tail -20 "$run/k6-measure.log"; die "k6 failed"; }
+  db_stats collect "$run"
+  cmd_report "$run"
+}
+
+cmd_report() {
+  local run="" other="" vol=() cmp=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --compare) other="${2:-}"; shift 2 ;;
+      *) run="$1"; shift ;;
+    esac
+  done
+  find_run() {   # a path, a run name (20261211-103000) or a part of it
+    [ -d "$1" ] && { echo "${1%/}"; return; }
+    ls -d "$RUNS_DIR"/*/*"$1"*/ 2>/dev/null | tail -1 | sed 's#/$##'
+  }
+  if [ -n "$run" ]; then run=$(find_run "$run"); else run=$(ls -td "$RUNS_DIR"/*/*/ 2>/dev/null | head -1); run="${run%/}"; fi
+  [ -n "$run" ] && [ -d "$run" ] || die "no such run. Runs are in ${RUNS_DIR#"$ROOT/"}/<lab>/"
+  if [ -n "$other" ]; then
+    other=$(find_run "$other"); [ -n "$other" ] || die "no such run to compare with"
+    vol=(-v "$other:/other:ro"); cmp=(--compare /other)
+  fi
+  docker run --rm --user "$(id -u):$(id -g)" -v "$ROOT/tools:/work/tools:ro" -v "$run:/run" "${vol[@]}" "$PY_IMAGE" \
+    python -I /work/tools/report/report.py /run "${cmp[@]}"
+  note "saved in ${run#"$ROOT/"}"
 }
 
 cmd_test() {
@@ -1155,6 +1281,8 @@ case "${1:-help}" in
   data)  shift; cmd_data "$@" ;;
   import) shift; cmd_import "$@" ;;
   snapshot) shift; cmd_snapshot "$@" ;;
+  load) shift; cmd_load "$@" ;;
+  report) shift; cmd_report "$@" ;;
   test)  shift; cmd_test "$@" ;;
   check) shift; cmd_check "$@" ;;
   watch) shift; cmd_watch "$@" ;;
