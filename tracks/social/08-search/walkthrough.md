@@ -116,7 +116,14 @@ With retries and parallel senders, an old write can arrive after a new one. The 
 version and ignores the rest — but only if the versions grow:
 
 - **PostgreSQL**: a sequence. `nextval` never goes back and is not rolled back with the transaction ✔ — gaps
-  are fine, order is what matters.
+  are fine, order is what matters. But the order of `nextval` is the order of the **calls**, not of the
+  commits. Transaction A edits a post: the first trigger marks it dirty and locks its outbox row. B changes
+  the same post: it takes 3 and waits for the lock. A's second trigger (the tags) takes 4; A commits; the worker
+  may send A's document with 4. B gets the lock, writes **3**, commits — the newest state goes out with the
+  lower version and is rejected as stale, for good ✔. Take the version **under the lock**:
+  `ON CONFLICT (post_id) DO UPDATE SET version = nextval(...)` runs after the lock is granted, and the lock
+  orders the writers of one post as they commit (B gets 5 in the same race ✔). `SET version =
+  EXCLUDED.version` is the bug: that value was taken before the wait.
 - **MySQL** has no sequences: the reference keeps a row per post with a counter `version = version + 1` and the
   last acknowledged `sent`. The row lock on it orders concurrent changes of one post.
 - Time is a bad version: two changes in the same microsecond, or two servers with different clocks, and the
