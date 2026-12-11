@@ -22,6 +22,7 @@
 #   rabbitmq  amqp://polygon:polygon@127.0.0.1:25672/   UI http://127.0.0.1:25673
 #   nats      nats://127.0.0.1:14222            (JetStream on)
 #   push      http://127.0.0.1:18090/push       (a mock push gateway, tools/mocks/push.py)
+#   search    http://127.0.0.1:18091/docs       (a mock search cluster, tools/mocks/search.py)
 #
 # Data is kept in named volumes `sqlpolygon-*` (it survives a restart).
 # Wipe it with `bin/poly db reset` (drops and recreates the database) or
@@ -224,6 +225,22 @@ services:
       - "127.0.0.1:${POLY_PUSH_PORT:-18090}:8090"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health')"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  search:
+    profiles: [search]
+    image: python:3.12-slim
+    cpus: "0.5"
+    mem_limit: 128m
+    command: [python, -I, -u, /mock/search.py]
+    volumes:
+      - ../tools/mocks:/mock:ro
+    ports:
+      - "127.0.0.1:${POLY_SEARCH_PORT:-18091}:8091"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8091/health')"]
       interval: 2s
       timeout: 3s
       retries: 30

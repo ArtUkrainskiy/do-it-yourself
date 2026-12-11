@@ -20,7 +20,7 @@ PROJECT="sqlpolygon"
 ENGINES=(postgres mysql mongo)
 CACHES=(valkey memcached)
 QUEUES=(redpanda rabbitmq nats)
-MOCKS=(push)
+MOCKS=(push search)
 ALL_SERVICES=("${ENGINES[@]}" "${CACHES[@]}" "${QUEUES[@]}" "${MOCKS[@]}")
 HURL_IMAGE="ghcr.io/orange-opensource/hurl:7.1.0"
 PY_IMAGE="python:3.12-slim"
@@ -71,11 +71,11 @@ Cache and queue (labs that need them; `poly start` brings up what the lab needs)
   poly cache|queue reset              empty it (cache: flush; queue: recreate with no data)
 
 Mocks of external systems (labs that need them):
-  poly mock up|down|url [push]        the mock push gateway
-  poly mock logs [push] [-f]          every request it got
-  poly mock mode [push] ['{"fail_first": 2, "fail": "after"}']
+  poly mock up|down|url [push|search] a mock: the push gateway, the search cluster
+  poly mock logs [name] [-f]          every request it got
+  poly mock mode [name] ['{"fail_first": 2, "fail": "after"}']
                                       show or set how it fails (fail_first, fail, delay_ms, down)
-  poly mock reset [push]              forget everything it received
+  poly mock reset [name]              forget everything it received
 
 Working on a lab (the lab is remembered by `poly start`):
   poly check [lab] [-v] [--no-commit] run the lab's steps in order, stop at the first red one,
@@ -121,7 +121,7 @@ kind_of() {
 # Is a service running (mocks may run several at once)?
 is_running() { [ -n "$(container_of "$1")" ]; }
 
-# Mock URL for the test containers (--variable push=...).
+# Mock URLs for the test containers (--variable push=... --variable search=...).
 mock_vars() {
   local m url
   for m in "${MOCKS[@]}"; do
@@ -166,7 +166,8 @@ conn_url() {
     redpanda)  echo "127.0.0.1:${POLY_KAFKA_PORT:-19092}  (Kafka bootstrap server)" ;;
     rabbitmq)  echo "amqp://polygon:polygon@127.0.0.1:${POLY_RABBITMQ_PORT:-25672}/  (UI http://127.0.0.1:${POLY_RABBITMQ_UI_PORT:-25673}, polygon/polygon)" ;;
     nats)      echo "nats://127.0.0.1:${POLY_NATS_PORT:-14222}  (JetStream on)" ;;
-    push)      echo "http://127.0.0.1:${POLY_PUSH_PORT:-18090}/push  (mock push gateway; log: poly mock logs)" ;;
+    push)      echo "http://127.0.0.1:${POLY_PUSH_PORT:-18090}/push  (mock push gateway; log: poly mock logs push)" ;;
+    search)    echo "http://127.0.0.1:${POLY_SEARCH_PORT:-18091}/docs  (mock search cluster; log: poly mock logs search)" ;;
   esac
 }
 
@@ -181,6 +182,7 @@ port_of() {
     rabbitmq) echo "POLY_RABBITMQ_PORT ${POLY_RABBITMQ_PORT:-25672}" ;;
     nats)     echo "POLY_NATS_PORT ${POLY_NATS_PORT:-14222}" ;;
     push)     echo "POLY_PUSH_PORT ${POLY_PUSH_PORT:-18090}" ;;
+    search)   echo "POLY_SEARCH_PORT ${POLY_SEARCH_PORT:-18091}" ;;
   esac
 }
 
@@ -247,10 +249,15 @@ cmd_svc() {
 
 # poly mock <sub> [name]
 cmd_mock() {
-  local sub="${1:-}" m=push
+  local sub="${1:-}" m running
   shift || true
-  # the mock name is optional: poly mock logs -f == poly mock logs push -f
-  if [ $# -gt 0 ] && [ "$(kind_of "$1")" = mock ]; then m="$1"; shift; fi
+  # the mock name is optional when only one mock is running: poly mock logs -f == poly mock logs push -f
+  if [ $# -gt 0 ] && [ "$(kind_of "$1")" = mock ]; then m="$1"; shift
+  elif [ "$sub" != up ] && [ "$sub" != down ]; then
+    running=$(for x in "${MOCKS[@]}"; do is_running "$x" && echo "$x"; done)
+    [ "$(echo "$running" | grep -c .)" -le 1 ] || die "more than one mock is running: poly mock $sub <${MOCKS[*]// /|}>"
+    m=${running:-push}
+  else m=push; fi
   set -- "$sub" "$m" "$@"
   require_docker
   case "$sub" in
