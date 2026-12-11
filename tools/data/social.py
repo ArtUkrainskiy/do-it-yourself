@@ -1,0 +1,234 @@
+"""The history of Kadr for stage 2: users and posts over three years, with the skew of a real social network.
+
+    python social.py --scale s|m|l [--seed 1] --fixtures DIR --out DIR
+
+Deterministic: the same scale and seed give the same files. Times are integers — seconds relative to T0 (negative
+is the past); `./poly import` turns them into RFC 3339 at the moment of the import (see docs/stage2.md).
+
+Writes <out>/users.ndjson.gz, <out>/posts.ndjson.gz and <out>/manifest.json. Stdlib only."""
+import argparse, bisect, gzip, json, math, os, random, sys, time, uuid
+
+VERSION = 2
+SCALES = {"s": 50_000, "m": 500_000, "l": 2_000_000}      # users; everything else follows from them
+# Authors by how much they post over their life in the service: (tier, share of users, posts from, posts to).
+# Inside a tier the count is log-uniform: more authors near the lower end. ~10 posts per user on average:
+# s ≈ 0.5 M posts, m ≈ 5 M, l ≈ 20 M.
+AUTHORS = [
+    ("star",       0.0005, 1000, 4000),   # brands, bloggers: several posts a day for years
+    ("active",     0.02,     50,  300),
+    ("regular",    0.25,      5,   40),
+    ("occasional", 0.30,      1,    4),
+    ("silent",     0.4295,    0,    0),   # read only
+]
+YEAR = 365 * 86400
+SPAN = 3 * YEAR                       # the service is three years old
+PASSWORD_HASH = "$2b$12$importedimportedimporteOq6eXgJ3sN7mGv2yQpLk8z1cWbHd4uF2"
+
+FIRST = """anna maria olga elena irina natalia tatiana svetlana yulia ekaterina daria sofia alice emma olivia ava mia
+isabella sophia charlotte amelia harper evelyn abigail emily ella elizabeth camila luna sofia avery mila aria scarlett
+penelope layla chloe victoria madison eleanor grace nora riley zoey hannah hazel lily ellie violet lucy aurora savannah
+audrey brooklyn bella claire skylar lea mei yuki sakura aiko hana fatima aisha zara leila noor amira priya ananya
+diya ivan dmitry alexey sergey andrey mikhail nikita artem maxim pavel egor kirill roman oleg denis anton igor
+liam noah oliver elijah james william benjamin lucas henry alexander mason michael ethan daniel jacob logan jackson
+levi sebastian mateo jack owen theodore aiden samuel joseph john david wyatt matthew luke asher carter julian grayson
+leo jayden gabriel isaac lincoln anthony hudson dylan ezra thomas charles christopher jaxon maverick josiah isaiah
+andrew elias joshua nathan caleb ryan adrian miles eli nolan christian aaron cameron ezekiel colton luca landon hunter
+jonathan santiago axel easton cooper jeremiah angel roman connor jameson robert greyson jordan ian carson jaxson leonardo
+nicholas dominic austin everett brooks xavier kai jose parker adam jace wesley kayden silas bennett declan waylon weston
+evan emmett micah ryder beau damian brayden gael rowan harrison bryson sawyer amir kingston jason giovanni vincent
+ayden chase myles diego nathaniel legend jonah river tyler cole braxton george milo zachary ashton luis jasper kaiden
+adriel gavin bentley calvin zion juan maxwell max ryker carlos emmanuel jayce lorenzo ivan jude august kevin malachi
+elliott rhett archer karter arthur luka elliot thiago brandon camden justin jesus maddox king theo enzo matteo emiliano
+dean hayden finn brody antonio abel alex tristan graham zayden judah xander miguel atlas messiah barrett tucker
+timothy alan edward leon dawson eric ace victor abraham nicolas jesse charlie patrick walker joel richard beckett
+blake alejandro avery grant peter oscar matias amari lukas andres arlo colt adonis kyrie steven felix preston marcus
+holden emilio remington jeremy kaleb brantley bryce mark knox israel phoenix kobe nash griffin caden kenneth kyler
+hayes jax rafael beckham javier maximus simon paul omar kaden kash lane bryan riley zane louis aidan paxton maximiliano
+karson cash cayden emerson tobias ronan brian dallas bradley jorge walter josue khalil damien jett kairo zander
+""".split()
+LAST = """ivanov smirnova kuznetsov popova vasiliev petrova sokolov mikhailova novikov fedorova morozov volkova alekseev
+lebedeva semenov egorova pavlov kozlova stepanov nikolaeva orlov andreeva makarov zakharova smith johnson williams
+brown jones garcia miller davis rodriguez martinez hernandez lopez gonzalez wilson anderson thomas taylor moore jackson
+martin lee perez thompson white harris sanchez clark ramirez lewis robinson walker young allen king wright scott
+torres nguyen hill flores green adams nelson baker hall rivera campbell mitchell carter roberts gomez phillips evans
+turner diaz parker cruz edwards collins reyes stewart morris morales murphy cook rogers gutierrez ortiz morgan cooper
+peterson bailey reed kelly howard ramos kim cox ward richardson watson brooks chavez wood james bennett gray mendoza
+ruiz hughes price alvarez castillo sanders patel myers long ross foster jimenez powell jenkins perry russell sullivan
+bell coleman butler henderson barnes gonzales fisher vasquez simmons romero jordan patterson alexander hamilton graham
+reynolds griffin wallace moreno west cole hayes bryant herrera gibson ellis tran medina aguilar stevens murray ford
+castro marshall owens harrison fernandez mcdonald woods washington kennedy wells vargas henry chen freeman webb tucker
+guzman burns crawford olson simpson porter hunter gordon mendez silva shaw snyder mason dixon munoz hunt hicks holmes
+palmer wagner black robertson boyd rose stone salazar fox warren mills meyer rice schmidt garza daniels ferguson
+nichols stephens soto weaver ryan gardner payne grant dunn kelley spencer hawkins arnold pierce vazquez hansen peters
+santos hart bradley knight elliott cunningham duncan armstrong hudson carroll lane riley andrews alvarado ray delgado
+berry perkins hoffman johnston matthews pena richards contreras willis carpenter lawrence sandoval tanaka suzuki sato
+watanabe yamamoto nakamura kobayashi kato yoshida yamada sasaki yamaguchi matsumoto inoue kimura hayashi shimizu
+""".split()
+WORDS = """the a and of to in is it you that he was for on are with as his they be at one have this from or had by
+not word but what some we can out other were all there when up use your how said an each she which do their time if
+will way about many then them write would like so these her long make thing see him two has look more day could go
+come did number sound no most people my over know water than call first who may down side been now find any new work
+part take get place made live where after back little only round man year came show every good me give our under
+name very through just form sentence great think say help low line differ turn cause much mean before move right boy
+old too same tell does set three want air well also play small end put home read hand port large spell add even land
+here must big high such follow act why ask men change went light kind off need house picture try us again animal
+point mother world near build self earth father head stand own page should country found answer school grow study
+still learn plant cover food sun four between state keep eye never last let thought city tree cross farm hard start
+might story saw far sea draw left late run while press close night real life few north open seem together next white
+children begin got walk example ease paper group always music those both mark often letter until mile river car feet
+care second book carry took science eat room friend began idea fish mountain stop once base hear horse cut sure watch
+color face wood main enough plain girl usual young ready above ever red list though feel talk bird soon body dog
+family direct pose leave song measure door product black short numeral class wind question happen complete ship area
+half rock order fire south problem piece told knew pass since top whole king space heard best hour better true during
+hundred five remember step early hold west ground interest reach fast verb sing listen six table travel less morning
+coffee sunset beach weekend travel food photo summer winter autumn spring love friends family city night mountains
+""".split()
+TAG_EXTRA = """кофе путешествия лето зима море горы москва питер кот собака рассвет закат осень весна фото еда
+café straße niño 东京 カメラ""".split()
+HOURS_ACTIVE = None   # reserved: a daily cycle needs a real T0 (see docs/stage2.md)
+
+
+class Zipf:
+    """Ranks 0..n-1 with weight 1 / (rank + q) ** s (q flattens the very top: Zipf-Mandelbrot)."""
+    def __init__(self, n, s, q=1.0):
+        acc, self.cum = 0.0, []
+        for r in range(n):
+            acc += 1.0 / (r + q) ** s
+            self.cum.append(acc)
+        self.total = acc
+    def __call__(self, rng):
+        return bisect.bisect_left(self.cum, rng.random() * self.total)
+
+
+def uid(rng): return str(uuid.UUID(int=rng.getrandbits(128), version=4))
+
+def b36(n):
+    s = ""
+    while True:
+        n, r = divmod(n, 36)
+        s = "0123456789abcdefghijklmnopqrstuvwxyz"[r] + s
+        if not n: return s
+
+def grown(rng, k=3.0):
+    """A moment of a service that grows exponentially: offsets in (-SPAN, 0], more of them recently."""
+    t = math.log1p(rng.random() * math.expm1(k)) / k
+    return -int(SPAN * (1 - t))
+
+def load_fixtures(d):
+    j = lambda f: json.load(open(os.path.join(d, f), encoding="utf-8"))
+    countries = sorted({c["code"].strip().upper() for c in j("countries.json")})
+    languages = sorted({l["code"].strip().lower() for l in j("languages.json")})
+    interests = sorted({i["slug"].strip().lower() for i in j("interests.json")})
+    return countries, languages, interests
+
+def writer(path):
+    return gzip.open(path, "wt", encoding="utf-8", compresslevel=1, newline="\n")
+
+def line(o): return json.dumps(o, ensure_ascii=False, separators=(",", ":")) + "\n"
+
+def gen_users(n, rng, fx, out):
+    countries, languages, interests = fx
+    cz, lz = Zipf(len(countries), 1.0), Zipf(len(languages), 1.2)
+    users = []          # (id, signup offset, number of posts, deleted offset or None)
+    with writer(os.path.join(out, "users.ndjson.gz")) as w:
+        for i in range(n):
+            first, last = rng.choice(FIRST), rng.choice(LAST)
+            name = f"{first}_{last}"[:25] + "_" + b36(i)
+            r, acc_ = rng.random(), 0.0
+            for tier, share, lo, hi in AUTHORS:
+                acc_ += share
+                if r < acc_: break
+            # stars have been here from the first year (a thousand posts in a week is not a star, it is a bot)
+            signup = -int(SPAN * rng.uniform(0.7, 1.0)) if tier == "star" else grown(rng)
+            deleted = rng.randint(signup, 0) if tier != "star" and rng.random() < 0.02 else None
+            nposts = 0 if hi == 0 else int(round(math.exp(rng.uniform(math.log(lo), math.log(hi + 1)) ) - 0.5))
+            nposts = max(lo, min(hi, nposts))
+            u = {"id": uid(rng), "username": name, "email": f"{name}@example.com", "password_hash": PASSWORD_HASH,
+                 "display_name": f"{first.capitalize()} {last.capitalize()}",
+                 "bio": " ".join(rng.choices(WORDS, k=rng.randint(3, 25))).capitalize() if rng.random() < 0.4 else None,
+                 "birth_date": f"{rng.randint(1960, 2008)}-{rng.randint(1, 12):02d}-{rng.randint(1, 28):02d}" if rng.random() < 0.7 else None,
+                 "country": countries[cz(rng)] if rng.random() < 0.8 else None,
+                 "languages": list(dict.fromkeys(languages[lz(rng)] for _ in range(rng.choice((1, 1, 1, 2, 2, 3))))),
+                 "interests": rng.sample(interests, rng.choice((0, 0, 1, 2, 3, 5))),
+                 "created_at": signup, "updated_at": rng.randint(signup, deleted if deleted is not None else 0),
+                 "deleted_at": deleted, "is_private": rng.random() < 0.1}
+            users.append((u["id"], signup, nposts, deleted))
+            w.write(line(u))
+    return users
+
+def make_tags(rng, n):
+    tags, seen = [], set()
+    while len(tags) < n:
+        r = rng.random()
+        if r < 0.55: t = rng.choice(WORDS)
+        elif r < 0.9: t = rng.choice(WORDS) + rng.choice(WORDS)
+        elif r < 0.97: t = rng.choice(WORDS) + str(rng.randint(1, 2030))
+        else: t = rng.choice(TAG_EXTRA) + (rng.choice(WORDS) if rng.random() < 0.5 else "")
+        if t not in seen and len(t) <= 50: seen.add(t); tags.append(t)
+    # the most popular tags are plain words; combinations and numbers live in the long tail
+    plain = [t for t in tags if t in WORDS]
+    rest = [t for t in tags if t not in WORDS]
+    rng.shuffle(plain); rng.shuffle(rest)
+    return plain + rest
+
+def gen_posts(rng, users, out):
+    # every author writes their count of posts between signing up and now (or their deletion), more often recently
+    n = sum(u[2] for u in users)
+    tags = make_tags(rng, max(2_000, n // 25))
+    tz = Zipf(len(tags), 1.0, q=8)
+    bursts = []        # viral tags: a few days of fame
+    for _ in range(max(10, n // 50_000)):
+        start = grown(rng)
+        bursts.append((start, min(0, start + rng.randint(1, 5) * 86400), f"{rng.choice(WORDS)}{rng.choice(WORDS)}challenge"[:50]))
+    print(f"  posts: {n:,}", file=sys.stderr, flush=True)
+    plan = []
+    for a, (_, signup, nposts, deleted) in enumerate(users):
+        end = deleted if deleted is not None else 0
+        for _ in range(nposts):
+            plan.append((end - int((end - signup) * rng.random() ** 1.6), a))   # (created offset, author index)
+    plan.sort()                                                      # the old app exports in creation order
+    print("  posts: writing", file=sys.stderr, flush=True)
+    with writer(os.path.join(out, "posts.ndjson.gz")) as w:
+        for created, a in plan:
+            words = rng.choices(WORDS, k=rng.randint(2, 30))
+            pt = [tags[tz(rng)] for _ in range(rng.choice((0, 0, 1, 1, 2, 3, 4, 6)))]
+            pt += [b[2] for b in bursts if b[0] <= created <= b[1] and rng.random() < 0.15]
+            for t in pt: words.insert(rng.randint(0, len(words)), "#" + t)
+            media = []
+            for _ in range(rng.choice((1, 1, 1, 1, 2, 3, 4))):
+                video = rng.random() < 0.15
+                wd, ht = rng.choice(((1080, 1080), (1080, 1350), (1080, 1920), (1920, 1080), (720, 1280)))
+                media.append({"kind": "video" if video else "photo",
+                              "url": f"https://cdn.kadr.example/m/{rng.getrandbits(64):016x}.{'mp4' if video else 'jpg'}",
+                              "width": wd, "height": ht, "duration_ms": rng.randint(1000, 600000) if video else None,
+                              "alt": None})
+            edited = min(0, created + rng.randint(60, 2 * 86400)) if rng.random() < 0.05 else None
+            w.write(line({"id": uid(rng), "author_id": users[a][0], "text": " ".join(words)[:2200], "media": media,
+                          "created_at": created, "edited_at": edited}))
+    return n
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--scale", choices=SCALES, default="s")
+    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--fixtures", required=True)
+    ap.add_argument("--out", required=True)
+    a = ap.parse_args()
+    os.makedirs(a.out, exist_ok=True)
+    n_users = SCALES[a.scale]
+    t = time.time()
+    fx = load_fixtures(a.fixtures)
+    print(f"users: {n_users:,}", file=sys.stderr, flush=True)
+    users = gen_users(n_users, random.Random(f"{a.seed}:users"), fx, a.out)
+    print("posts", file=sys.stderr, flush=True)
+    n_posts = gen_posts(random.Random(f"{a.seed}:posts"), users, a.out)
+    manifest = {"generator": "social", "version": VERSION, "scale": a.scale, "seed": a.seed,
+                "entities": [{"name": "users", "file": "users.ndjson.gz", "lines": n_users},
+                             {"name": "posts", "file": "posts.ndjson.gz", "lines": n_posts}],
+                "authors": [{"tier": t_, "share": sh, "posts": [lo, hi]} for t_, sh, lo, hi in AUTHORS],
+                "seconds": round(time.time() - t, 1)}
+    json.dump(manifest, open(os.path.join(a.out, "manifest.json"), "w"), indent=1)
+    print(f"done in {manifest['seconds']} s", file=sys.stderr)
+
+if __name__ == "__main__":
+    main()

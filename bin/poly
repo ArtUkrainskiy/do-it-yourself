@@ -89,6 +89,12 @@ Labs:
   poly test <lab> [--stage N] [--no-seed] [-v]
                                       run the contract tests (Hurl) against your app
   poly solve <lab>                    show the walkthrough (read it LAST)
+
+Stage 2 (volume and load, see docs/stage2.md):
+  poly data <lab> [--scale s|m|l] [--seed N] [--force]
+                                      generate the history of the lab's theme (cached in .poly/data)
+  poly import <lab> [--scale s|m|l] [--seed N] [--jobs N]
+                                      send it to YOUR service through POST /import/... (resumes if interrupted)
   poly lint                           check that every lab has the required files
 
 <lab> can be given in full or in part: social/01-profiles, social/01, 01-profiles.
@@ -348,6 +354,7 @@ cmd_db() {
         mongo)
           docker exec "$c" mongosh --quiet polygon --eval "db.dropDatabase()" >/dev/null ;;
       esac || die "reset failed"
+      rm -f "$STATE_DIR/import/"*"-$e.json"   # the imported history is gone with the data
       ok "database polygon is empty"
       ;;
     logs)
@@ -373,7 +380,7 @@ resolve_lab() {
     echo "$ROOT/tracks/$id"; return
   fi
   local d
-  for d in "$ROOT"/tracks/*/*/; do
+  for d in "$ROOT"/tracks/*/[0-9][0-9]-*/; do
     d="${d%/}"
     [[ "${d#"$ROOT/tracks/"}" == *"$id"* ]] && matches+=("$d")
   done
@@ -428,6 +435,62 @@ cmd_seed() {
   docker run --rm $(docker_net_args) \
     -v "$ROOT/tracks:/work/tracks:ro" -v "$ROOT/tools:/work/tools:ro" \
     "$PY_IMAGE" python -I /work/tools/seed.py "/work/$rel" "$(container_app_url)" "$@"
+}
+
+# ───────────────────────── stage 2: history ─────────────────────────
+# poly data <lab> [--scale s] [--seed 1] [--force]: the dataset of the lab's theme, generated once and cached.
+DATA_DIR="$ROOT/.poly/data"
+data_args() {   # sets: lab theme scale seed force jobs
+  lab="" scale="s" seed=1 force=0 jobs=4
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --scale) scale="${2:-}"; shift 2 ;;
+      --seed)  seed="${2:-}"; shift 2 ;;
+      --jobs)  jobs="${2:-}"; shift 2 ;;
+      --force) force=1; shift ;;
+      -*) die "unknown flag: $1" ;;
+      *) lab=$(resolve_lab "$1") || exit 1; shift ;;
+    esac
+  done
+  [ -n "$lab" ] || die "lab not specified. See: poly labs"
+  [[ "$scale" =~ ^[sml]$ ]] || die "--scale: s, m or l"
+  theme=$(basename "$(dirname "$lab")")
+  [ -f "$ROOT/tools/data/$theme.py" ] || die "no history generator for the theme $theme"
+}
+dataset_dir() { echo "$DATA_DIR/$theme/$scale-$seed"; }
+
+cmd_data() {
+  data_args "$@"
+  require_docker
+  local out; out=$(dataset_dir)
+  if [ -f "$out/manifest.json" ] && [ $force -eq 0 ]; then ok "dataset $theme/$scale-$seed is ready: ${out#"$ROOT/"}"; return; fi
+  mkdir -p "$out"
+  note "generating the history of $theme, scale $scale, seed $seed (once; cached in ${out#"$ROOT/"})"
+  docker run --rm --user "$(id -u):$(id -g)" -v "$ROOT/tools:/work/tools:ro" -v "$ROOT/tracks:/work/tracks:ro" \
+    -v "$out:/out" "$PY_IMAGE" python -I "/work/tools/data/$theme.py" --scale "$scale" --seed "$seed" \
+    --fixtures "/work/tracks/$theme/01-profiles/fixtures" --out /out || die "the generator failed"
+  ok "dataset ready: ${out#"$ROOT/"}"
+}
+
+# poly import <lab>: the reference data (seed), then the history through POST /import/..., resumable.
+# The progress is kept per engine; `poly db reset` forgets it.
+cmd_import() {
+  data_args "$@"
+  require_docker; check_app
+  local engine; engine=$(running_of db) || die "no DB is running: poly db up"
+  cmd_data "$@" >/dev/null || exit 1
+  local num; num=$(basename "$lab" | sed -E 's/^0*([0-9]+).*/\1/')
+  local st="$STATE_DIR/import/$theme-$scale-$seed-$engine.json"
+  mkdir -p "$STATE_DIR/import"
+  note "reference data"
+  cmd_seed "$theme/01" >/dev/null || die "seed failed"
+  note "importing $theme/$scale-$seed into $(basename "$lab") on $engine (lab $num entities; progress: ${st#"$ROOT/"})"
+  # shellcheck disable=SC2046
+  docker run --rm --user "$(id -u):$(id -g)" $(docker_net_args) -v "$ROOT/tools:/work/tools:ro" \
+    -v "$(dataset_dir):/data:ro" -v "$STATE_DIR/import:/state" "$PY_IMAGE" \
+    python -I -u /work/tools/data/importer.py /data "/state/$(basename "$st")" "$(container_app_url)" --lab "$num" --jobs "$jobs" \
+    || die "import stopped: fix and run it again — it resumes where it stopped"
+  ok "imported"
 }
 
 cmd_test() {
@@ -508,7 +571,7 @@ lint_steps() (
 
 cmd_lint() {
   local errors=0 lab f
-  for lab in "$ROOT"/tracks/*/*/; do
+  for lab in "$ROOT"/tracks/*/[0-9][0-9]-*/; do   # labs are NN-name; other folders (stage2/) are shared files
     lab="${lab%/}"
     for f in README.md walkthrough.md contract/openapi.yaml; do
       [ -f "$lab/$f" ] || { warn "${lab#"$ROOT/"}: no $f"; errors=$((errors+1)); }
@@ -1017,6 +1080,8 @@ case "${1:-help}" in
   db)    shift; cmd_db "$@" ;;
   labs)  cmd_labs ;;
   seed)  shift; cmd_seed "$@" ;;
+  data)  shift; cmd_data "$@" ;;
+  import) shift; cmd_import "$@" ;;
   test)  shift; cmd_test "$@" ;;
   check) shift; cmd_check "$@" ;;
   watch) shift; cmd_watch "$@" ;;

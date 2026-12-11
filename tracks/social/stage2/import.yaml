@@ -1,0 +1,111 @@
+openapi: 3.1.0
+info:
+  title: Kadr API — stage 2 (importing the history)
+  version: 1.0.0
+  description: |
+    Stage 2 of every lab starts from years of history: the old app's data moves into your service through these
+    endpoints. `./poly import` sends it (see docs/stage2.md); you decide how to store it fast.
+
+    **Every lab's contract still applies to imported data**: an imported post is a post like any other — it is in
+    the feeds, the counters, the search index (lab 08). Exceptions are listed per entity below (an imported like
+    does not create a notification).
+
+    ## How the runner sends it
+
+    - One entity at a time, in this order: `users` → `posts` (later labs add more). The next entity starts when the
+      previous one has been sent completely, so you may defer indexes, foreign keys or triggers per entity.
+    - Within an entity, batches of up to 5,000 lines, **several at once** (4 by default).
+    - **A batch may be sent again** (the import resumes after an interruption, a timeout is retried): a line whose
+      `id` is already stored is skipped. The answer counts it as accepted.
+    - After the last entity: `POST /import/finish`. Use it or not (204 either way): build indexes, enable triggers,
+      start a backfill.
+    - Only the fields of the labs you have done are sent: a field marked "lab 03" is not in the lines while you are
+      on lab 02.
+
+    ## The data is valid
+
+    Every line satisfies the contracts (lengths, formats, references to existing ids, unique usernames and
+    emails). You do not have to validate it line by line; a broken line may be answered with 422 for the whole
+    batch.
+
+    ## Ids
+
+    Every entity comes with its `id` (a UUID). **Store it as is**: references between entities and the requests of
+    the load phase use these ids.
+
+servers:
+  - url: http://localhost:8080
+
+paths:
+  /import/{entity}:
+    parameters:
+      - name: entity
+        in: path
+        required: true
+        schema: { type: string, enum: [users, posts] }
+    post:
+      summary: A batch of lines of one entity (NDJSON, one JSON object per line).
+      requestBody:
+        required: true
+        content:
+          application/x-ndjson:
+            schema:
+              description: "lines of #/components/schemas/ImportUser or ImportPost, up to 5,000"
+      responses:
+        "200":
+          description: Stored (or already there).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accepted]
+                properties:
+                  accepted: { type: integer, description: lines in the batch that are now stored }
+        "404": { description: an entity this service does not import }
+        "422": { description: a broken line; nothing of the batch needs to be kept }
+
+  /import/finish:
+    post:
+      summary: The import is complete.
+      responses:
+        "204": { description: OK }
+
+components:
+  schemas:
+    ImportUser:
+      description: |
+        As `POST /users` (lab 01), plus what registration does not take. `password_hash` is the old app's hash —
+        store it as is (the same string for every imported user: they will reset their passwords).
+        A user with `deleted_at` is deleted at that moment (lab 01 rules: restorable for 30 days after it, the
+        username and email are free).
+      type: object
+      required: [id, username, email, password_hash, display_name, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        username: { type: string }
+        email: { type: string }
+        password_hash: { type: string }
+        display_name: { type: string }
+        bio: { type: [string, "null"] }
+        birth_date: { type: [string, "null"], format: date }
+        country: { type: [string, "null"] }
+        languages: { type: array, items: { type: string } }
+        interests: { type: array, items: { type: string } }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        deleted_at: { type: [string, "null"], format: date-time }
+        is_private: { type: boolean, description: lab 03 }
+
+    ImportPost:
+      description: |
+        As `POST /users/{username}/posts` with `created_at` (lab 02): hashtags are extracted from `text` by the
+        same rules. `edited_at` is when it was last edited, or null.
+      type: object
+      required: [id, author_id, text, media, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        author_id: { type: string, format: uuid }
+        text: { type: string }
+        media: { type: array, items: { type: object } }
+        created_at: { type: string, format: date-time }
+        edited_at: { type: [string, "null"], format: date-time }
