@@ -1,0 +1,30 @@
+# Steps of the lab: `./poly check` walks them in order and stops at the first red one.
+# Format: see tracks/social/01-profiles/lab.yaml. `requires:` — what `./poly start` brings up besides the DB;
+# `push` is the mock push gateway. Files in [brackets] run at the same time.
+title: Notifications
+requires: db queue push
+steps:
+  - id: likes
+    title: Likes, grouped
+    goal: GET /notifications — one group per post while unread, the 3 latest actors, undone likes leave, hidden actors.
+    tests: 10-likes
+  - id: kinds
+    title: Comments, replies, follows
+    goal: comment, reply, follow and follow_request notifications; who gets what; deleted comments, approvals.
+    tests: 11-kinds
+  - id: read
+    title: Read and unread
+    goal: The unread badge; POST /notifications/read up to a moment; new events after reading start a new group.
+    tests: 12-read
+  - id: push
+    title: Push
+    goal: One push per new group through the gateway, with the right text, within 10 s.
+    tests: 13-push
+  - id: gateway
+    title: The gateway fails
+    goal: Retries with the same Idempotency-Key — every push exactly once; a slow or down gateway does not slow the API.
+    tests: 14-gateway
+  - id: race
+    title: Everyone at once
+    goal: 20 likes at the same moment — one group with 20 actors, one push.
+    tests: 15-race-setup [race/*] 15-race-check

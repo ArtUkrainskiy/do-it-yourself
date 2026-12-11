@@ -1,0 +1,215 @@
+openapi: 3.1.0
+info:
+  title: Kadr API — lab 06 (notifications)
+  version: 1.0.0
+  description: |
+    "anna and 5 others liked your post": in-app notifications, the unread badge, and push notifications sent
+    through an external gateway that fails.
+
+    **The contracts of labs 01–05 still apply**; this file adds endpoints and a client you write: the call to the
+    push gateway.
+
+    ## Events and who is notified
+
+    | Event | Recipient | Type | Grouped |
+    |---|---|---|---|
+    | A likes a post of R | R, the post's author | `like` | per post |
+    | A comments on a post of R (top-level or a reply) | R, the post's author | `comment` | per post |
+    | A replies to a comment of Q | Q, if Q is not the post's author | `reply` | no |
+    | A follows R (`following` at once) | R | `follow` | all together |
+    | A requests to follow R (private account) | R | `follow_request` | all together |
+
+    Nobody is notified of their own actions. A notification belongs to its recipient; `X-Viewer` must be that
+    recipient.
+
+    ## Groups
+
+    A notification is a **group** of events of one kind: one type, and one post for `like` and `comment`; every
+    `reply` is a group of its own. An event joins the recipient's **unread** group of its kind; if there is none, it
+    starts a new one. A read group gets no new events: they start a new group.
+
+    - `actors` — the 3 most recent distinct actors of the group, newest first; `actor_count` — how many distinct
+      actors it has. An actor who acted twice (liked, unliked, liked again) counts once, at their latest time.
+    - `updated_at` — the time of the latest event in the group; the list is sorted by it, newest first, ties by
+      `id` in a fixed order of your choice; cursor pagination.
+    - **An event that is undone is removed from its group**, read or not: an unlike, a deleted comment, an
+      unfollow, a withdrawn, approved or declined request.
+    - Actors who are deleted, who have blocked R, or whom R has blocked are not shown (deleted ones come back when
+      restored).
+    - `actors`, `actor_count` and `updated_at` are computed over the events that are still there and whose actors
+      are shown. A group with no such events is not listed (it still exists: a new event of its kind joins it). A
+      group whose post is deleted is not listed.
+
+    ## Lag
+
+    The list and the badge may lag behind the events by up to **5 seconds** (you may build them asynchronously). A
+    `read` call is reflected at once: the next list and badge show it.
+
+    ## Read
+
+    `POST /notifications/read {"up_to": t}` marks read every group with `updated_at` ≤ `t` (to the millisecond, as
+    the API shows it) — the app sends the `updated_at` of the newest group it has shown, so a group that got a new
+    event a moment later stays unread.
+
+    ## Push
+
+    When a **new group** is created (the first event of an unread group), send one push to the gateway:
+
+    ```
+    POST {gateway}/push          gateway: http://127.0.0.1:18090 (`./poly mock url push`)
+    Idempotency-Key: <a key unique for this push, the same on every retry>
+    {"user_id": "<id of R>", "type": "<type>", "text": "<text>"}
+    ```
+
+    | Type | `text` (`<a>` — the actor's username when the push is created) |
+    |---|---|
+    | `like` | `<a> liked your post` |
+    | `comment` | `<a> commented on your post` |
+    | `reply` | `<a> replied to your comment` |
+    | `follow` | `<a> started following you` |
+    | `follow_request` | `<a> wants to follow you` |
+
+    An event that joins an existing unread group sends no push. A push is not cancelled if the event is undone.
+
+    The gateway answers `202` when it has delivered the push. It may also answer `500` or `503`, answer slowly, or
+    not at all; it may even deliver and still answer `500`. The rules:
+
+    - **Every push is delivered exactly once**: retry until the gateway says `202`, always with the same key — the
+      gateway delivers a key once, however many times it is sent.
+    - A push is delivered **within 10 seconds** of the event while the gateway works, and within 10 seconds after it
+      comes back when it was down. Pushes are not lost when the gateway is down.
+    - The API does not wait for the gateway: a like, a comment or a follow answers as fast as without push.
+
+    ## Errors
+
+    As in lab 03: `unauthorized` → 401, `validation` → 422.
+
+servers:
+  - url: http://localhost:8080
+
+tags:
+  - name: notifications
+
+paths:
+  /notifications:
+    get:
+      tags: [notifications]
+      summary: The viewer's notifications (viewer required), the latest event first.
+      parameters:
+        - $ref: "#/components/parameters/Viewer"
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+        - name: cursor
+          in: query
+          description: "`next_cursor` from the previous page; opaque. A broken cursor → 422."
+          schema: { type: string }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Notification" }
+                  next_cursor: { type: [string, "null"] }
+        "401": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+
+  /notifications/unread-count:
+    get:
+      tags: [notifications]
+      summary: The badge — how many listed groups are unread.
+      parameters:
+        - $ref: "#/components/parameters/Viewer"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [count]
+                properties:
+                  count: { type: integer }
+        "401": { $ref: "#/components/responses/Error" }
+
+  /notifications/read:
+    post:
+      tags: [notifications]
+      summary: Mark read every group with `updated_at` ≤ `up_to`. Returns the new unread count.
+      parameters:
+        - $ref: "#/components/parameters/Viewer"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [up_to]
+              properties:
+                up_to: { type: string, format: date-time, description: "RFC 3339 with an offset" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [count]
+                properties:
+                  count: { type: integer, description: unread groups after this call }
+        "401": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+
+components:
+  parameters:
+    Viewer:
+      name: X-Viewer
+      in: header
+      required: true
+      schema: { type: string }
+
+  schemas:
+    Notification:
+      type: object
+      required: [id, type, post_id, comment_id, actors, actor_count, updated_at, read]
+      properties:
+        id: { type: string }
+        type: { type: string, enum: [like, comment, reply, follow, follow_request] }
+        post_id: { type: [string, "null"], description: "like, comment, reply: the post; otherwise null" }
+        comment_id: { type: [string, "null"], description: "reply: the reply; otherwise null" }
+        actors:
+          type: array
+          maxItems: 3
+          items:
+            type: object
+            required: [username, display_name]
+            properties:
+              username: { type: string }
+              display_name: { type: string }
+        actor_count: { type: integer }
+        updated_at: { type: string, format: date-time }
+        read: { type: boolean }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            fields: { type: object, additionalProperties: { type: string } }
+
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }

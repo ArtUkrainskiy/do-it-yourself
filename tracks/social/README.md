@@ -20,7 +20,7 @@ may get in the way three labs later. That is the point.
 | 03 | [Follows, private accounts, blocks](03-graph/) | social graph and visibility |
 | 04 | [Likes and comments](04-likes/) | counters, viral posts, everyone at once |
 | 05 | [Home feed](05-feed/) | the most loaded endpoint in the product |
-| 06 | Notifications | "X and 5 others liked your photo" |
+| 06 | [Notifications](06-notifications/) | "X and 5 others liked your photo" |
 | 07 | 24-hour stories | content that disappears |
 | 08 | Search and trends | hashtags over a sliding window |
 | 09 | Contract v2 on live data | migration without downtime |
