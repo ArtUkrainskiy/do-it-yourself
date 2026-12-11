@@ -116,14 +116,18 @@ With retries and parallel senders, an old write can arrive after a new one. The 
 version and ignores the rest — but only if the versions grow:
 
 - **PostgreSQL**: a sequence. `nextval` never goes back and is not rolled back with the transaction ✔ — gaps
-  are fine, order is what matters. But the order of `nextval` is the order of the **calls**, not of the
-  commits. Transaction A edits a post: the first trigger marks it dirty and locks its outbox row. B changes
-  the same post: it takes 3 and waits for the lock. A's second trigger (the tags) takes 4; A commits; the worker
-  may send A's document with 4. B gets the lock, writes **3**, commits — the newest state goes out with the
-  lower version and is rejected as stale, for good ✔. Take the version **under the lock**:
-  `ON CONFLICT (post_id) DO UPDATE SET version = nextval(...)` runs after the lock is granted, and the lock
-  orders the writers of one post as they commit (B gets 5 in the same race ✔). `SET version =
-  EXCLUDED.version` is the bug: that value was taken before the wait.
+  are fine. But its order is the order of the **calls**, not of the commits, so **where** the version is taken
+  matters. If the writing transaction takes it: A edits a post — its first trigger marks the post in the outbox
+  and holds that row; B changes the same post through another row (a like, the author) and takes 3, then waits
+  for the outbox row; A's next statement marks the post again and takes 4; A commits, the worker sends A's
+  document with 4; B writes **3** and commits — the newest state goes out with the lower version and is rejected
+  as stale, for good ✔ (two sessions, PostgreSQL 17). `ON CONFLICT DO UPDATE SET version = nextval(...)` takes it
+  under the row lock (B gets 5 ✔) but not for a new row: `VALUES (nextval(...))` runs before the insert takes any
+  lock. The reference takes the version **in the worker, when it leases the row**: a change only marks the post
+  (`version = NULL`), the lease takes `coalesce(version, nextval(...))` — every change the lease will read has
+  committed before that call, a later change clears the version again and the next lease gets a higher number,
+  and a retry of an unchanged post keeps its version (to the cluster it is the same write again — the mock fails
+  "the first N attempts of a version", and a new version per retry would never get through).
 - **MySQL** has no sequences: the reference keeps a row per post with a counter `version = version + 1` and the
   last acknowledged `sent`. The row lock on it orders concurrent changes of one post.
 - Time is a bad version: two changes in the same microsecond, or two servers with different clocks, and the

@@ -225,7 +225,10 @@ import; the same queries now run over years of skewed data — and most stage 1 
 ./poly import social/02            # dataset s: 50,000 users, 420,029 posts, ~900,000 hashtag links; resumable
 ./poly snapshot save               # once; then every experiment starts from the same data
 ./poly load social/02 --label "what I changed"
-./poly snapshot restore && ./poly load social/02 --label "after" && ./poly report --compare <the run before>
+./poly snapshot restore              # schema and indexes come back too: restart your service, re-apply your migrations
+./poly load social/02 --label "after"
+./poly report list                   # the runs, with their labels
+./poly report --compare <the run before>
 ```
 
 The import is `POST /import/{users,posts}` (`tracks/social/stage2/import.yaml`): ids come from the dataset, a batch may be sent again,
@@ -239,7 +242,7 @@ latency at 40 requests per second.
 
 | | stage 1 at 40 rps | stage 2 at 40 rps |
 |---|---|---|
-| PostgreSQL | p99 3.8 s, 80 requests dropped (k6 had no free connection) | p99 106 ms, nothing dropped |
+| PostgreSQL | p99 3.8 s, 80 requests dropped (all 50 k6 virtual users were busy waiting) | p99 106 ms, nothing dropped |
 | MySQL | 97.6% errors (and 26% already at 10 rps) | p99 146 ms, 0.1% errors |
 | MongoDB | p99 5.6 s, 65 dropped | p99 382 ms, nothing dropped |
 
@@ -249,10 +252,11 @@ By action, p99 at 40 rps, stage 1 → stage 2:
 |---|---|---|---|
 | autocomplete | 3778 → 5 ms | timeout → 9 ms | 8710 → 39 ms |
 | digest | 2779 → 20 ms | timeout → 41 ms | 4520 → 78 ms |
-| hashtag feed | 1966 → 8 ms | 2757 → 38 ms | 1802 → 62 ms |
+| hashtag feed | 1966 → 8 ms | 97.7% errors → 38 ms | 1802 → 62 ms |
 | search | 7450 → 140 ms | timeout → 3253 ms | 5174 → 5203 ms |
 
-Stage 1 numbers of the cheap actions (opening a post: 2 s) are not slow queries — they waited behind the slow ones. One query that
+MySQL's stage 1 latencies are mostly of failed requests (97.6% errors at 40 rps, most of them fast) — compare its errors,
+not its milliseconds. Stage 1 numbers of the cheap actions (opening a post: 2 s) are not slow queries — they waited behind the slow ones. One query that
 holds the CPU for 3 s slows down everything else; fix the expensive ones first, then look again.
 
 ## S1. Find the cost: the report, then the plan
@@ -284,7 +288,17 @@ How each DB keeps them:
 - **MySQL**: in the application. ✔ A row deleted by `ON DELETE CASCADE` does **not** fire triggers in MySQL: deleting a post removes its
   `post_tags` rows and no trigger on `post_tags` sees it. Either no cascades, or counters in code.
 - **MongoDB**: `$inc` in the same transaction as the post.
-- Update counters **in tag order**: two transactions that touch the same tags in different orders deadlock.
+- PostgreSQL, MySQL: update counters **in tag order** — two transactions that touch the same tags in different
+  orders deadlock. ✔ A trigger per `INSERT` locks them in the order of the text (`#b #a` vs `#a #b`): the reference
+  locks all of a post's counters in tag order before writing its tags. MongoDB does not wait, so it does not
+  deadlock — it aborts (below).
+- **Who reads what.** A count is right only if the write that changes a post and the write that changes its author
+  see each other. In PostgreSQL an edit locks the post, a privacy change locks the user: nothing makes them wait for
+  each other, each trigger counts with the other's old state, and a tag goes to −1. The edit must also hold the
+  author row (`FOR UPDATE OF p FOR SHARE OF u`). In MySQL under `REPEATABLE READ` a read after taking a lock still
+  sees the snapshot of the first `SELECT` of the transaction — use locking reads or `READ COMMITTED`. In MongoDB a
+  new post and its author going private write different documents, so both transactions commit (write skew): the
+  post stays public and counted. Writing the author's document in the post's transaction makes them conflict.
 
 **What writes pay.** 400 posts with the most popular tag, 4 writers at once:
 
@@ -294,7 +308,9 @@ How each DB keeps them:
 | MySQL | 109 posts/s, p99 30 ms | 106 posts/s, p99 35 ms |
 | MongoDB | 155 posts/s, p99 29 ms | **68 posts/s, p99 185 ms** |
 
-PG and MySQL make the second writer **wait** for the row lock of the counter — microseconds. MongoDB **aborts** a transaction that
+PG and MySQL make the second writer **wait** for the row lock of the counter until the first commits — short
+here, but it serialises every writer of one hot tag: at 1,000 posts per second under one tag, that row is the
+limit. MongoDB **aborts** a transaction that
 writes a document another open transaction wrote, and the driver runs it again: ✔ 765–785 aborted transactions for 400 posts
 (two runs). The usual fix
 is to split a hot counter: `{_id: "music#3", tag: "music", n}` with a random slot of 8, reads sum the slots — ✔ 123 aborts, 109 posts/s,
@@ -326,8 +342,9 @@ histogram MySQL guesses the selectivity of a condition on an unindexed column. A
 ANALYZE TABLE users UPDATE HISTOGRAM ON is_private, deleted_at WITH 16 BUCKETS;
 ```
 
-the same query starts from `post_tags (tag, created_at, post_id)`: ✔ 2 ms. Histograms are not refreshed by themselves: after an import
-and after big changes, refresh them (the reference does it in `POST /import/finish`). PostgreSQL keeps such statistics by itself
+the same query starts from `post_tags (tag, created_at, post_id)`: ✔ 2 ms. By default (`MANUAL UPDATE`) histograms are not refreshed: after an import
+and after big changes, refresh them (the reference does it in `POST /import/finish`) — or create them with
+`UPDATE HISTOGRAM ... AUTO UPDATE` (8.4), and InnoDB's automatic statistics recalculation refreshes them too. PostgreSQL keeps such statistics by itself
 (autovacuum's `ANALYZE`); run `ANALYZE` after a bulk load anyway — autovacuum gets there later.
 
 ## S5. Substring search
@@ -336,10 +353,11 @@ and after big changes, refresh them (the reference does it in `POST /import/fini
 
 - **PostgreSQL**: `pg_trgm` and `CREATE INDEX ... USING gin (lower(text) gin_trgm_ops)`: ✔ 35 ms — 1,711 candidates by trigrams,
   52 after the recheck. Index: 65 MB for 195 MB of posts, built in 12 s.
-- **MySQL** has no trigram index. ✔ `FULLTEXT ... WITH PARSER ngram` on these posts did not build: mysqld was killed for memory at the
+- **MySQL** has no index for `LIKE '%…%'`. The closest is an ngram `FULLTEXT` index, queried with `MATCH ... AGAINST`
+  (other semantics; use it as a prefilter and recheck with `LIKE`). ✔ `FULLTEXT ... WITH PARSER ngram` on these posts did not build: mysqld was killed for memory at the
   container's 1 GB. Without it MySQL walks posts newest first until 21 match: 5.2 s for a phrase in 52 posts.
-- **MongoDB**: a `$regex` without an anchor reads everything too; `$text` is word-based (different semantics), Atlas Search is not
-  in the community server.
+- **MongoDB**: a `$regex` without an anchor reads everything too; `$text` is word-based (different semantics); `$search` is not in the 8.0 community server
+  (from 8.2 it needs a separate `mongot` process).
 
 What remains slow everywhere is a substring **plus** filters (`country`, `media`) sorted by time: a frequent word matches 30,000 posts
 (7%), and the index cannot say which of them are from Germany. Several hundred milliseconds in PG, seconds in MySQL and MongoDB. That is
@@ -352,8 +370,14 @@ Moving to the stage 2 design on the snapshot took ✔ 20.5 s to copy `created_at
 
 - one `UPDATE` of 900,000 rows is one long transaction — locks, a huge WAL burst, a replica falling behind. In production: batches of a
   few thousand by key, committed separately;
-- `CREATE INDEX` blocks writes for the whole build; `CREATE INDEX CONCURRENTLY` does not (but cannot run in a transaction);
-- the counters must start from a consistent number: the triggers first, then the recount, or the recount under a lock.
+- in PostgreSQL `CREATE INDEX` blocks writes for the whole build; `CREATE INDEX CONCURRENTLY` does not, but scans the
+  table twice, waits for open transactions, cannot run in a transaction and leaves an `INVALID` index if it fails.
+  In MySQL adding a secondary index is online DDL and allows writes;
+- the counters must start from a consistent number: a recount that overlaps live writes drifts (a post committed
+  after the recount's snapshot is counted by its trigger, then overwritten — or the recount skips a tag the trigger
+  already created). Install the triggers and recount in one transaction while writes to `post_tags` and `users` are
+  blocked (`LOCK TABLE ... IN SHARE MODE`), or recount tag by tag under that counter's row lock. The reference only
+  recounts at the import's finish and at its first start, when nothing writes.
 
 ## S7. Overload: the client gives up, the database does not
 

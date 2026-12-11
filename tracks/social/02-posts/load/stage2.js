@@ -1,6 +1,6 @@
 // Stage 2 load of lab 02: people read author and hashtag feeds, open posts, search, and some of them post.
 // Started by `./poly load social/02` (see tools/load/lib.js for the environment).
-import { samples, pick, chooser, options as opts, get, post, feed, handleSummary as summary } from "/work/tools/load/lib.js";
+import { samples, pick, chooser, options as opts, get, post, feed, daysAgo, handleSummary as summary } from "/work/tools/load/lib.js";
 
 // Shares of the actions. Reads dominate, as in any social network.
 const MIX = {
@@ -17,7 +17,7 @@ export const options = opts(Object.keys(MIX));
 const next = chooser(MIX);
 const enc = encodeURIComponent;
 const PHOTO = { kind: "photo", url: "https://cdn.kadr.example/m/load.jpg", width: 1080, height: 1350 };
-const day = (d) => new Date(Date.now() - d * 86400e3).toISOString().slice(0, 10);
+const day = (d) => daysAgo(d).toISOString().slice(0, 10);       // relative to the import's T0
 
 export default function () {
   switch (next()) {

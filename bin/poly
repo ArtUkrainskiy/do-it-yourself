@@ -100,7 +100,7 @@ Stage 2 (volume and load, see docs/stage2.md):
   poly snapshot list|rm <name>
   poly load <lab> [--scale s] [--rates 10,20,40] [--step 30s] [--warmup 20s@10] [--label "what changed"] [--load-seed 1]
                                       warm-up, then load in steps (k6, an open model); the report is saved
-  poly report [<run>] [--compare <run>]  show a run's report (default: the last one)
+  poly report [<run>|list] [--compare <run>]  a run's report (default: the last one); list: the runs and their labels
   poly lint                           check that every lab has the required files
 
 <lab> can be given in full or in part: social/01-profiles, social/01, 01-profiles.
@@ -321,6 +321,7 @@ cmd_db() {
       for e in "${ALL_SERVICES[@]}"; do profiles+=(--profile "$e"); done
       if [ $wipe -eq 1 ]; then
         "${COMPOSE[@]}" "${profiles[@]}" down -v --remove-orphans
+        forget_import "${ALL_SERVICES[@]}"
         ok "stopped, data deleted"
       else
         "${COMPOSE[@]}" "${profiles[@]}" down --remove-orphans
@@ -360,8 +361,7 @@ cmd_db() {
         mongo)
           docker exec "$c" mongosh --quiet polygon --eval "db.dropDatabase()" >/dev/null ;;
       esac || die "reset failed"
-      rm -f "$STATE_DIR/import/"*"-$e.json"   # the imported history is gone with the data
-      rm -f "$STATE_DIR/snapshot-restored"
+      forget_import "$e"   # the imported history is gone with the data
       ok "database polygon is empty"
       ;;
     logs)
@@ -472,6 +472,7 @@ cmd_data() {
   local out; out=$(dataset_dir)
   if [ -f "$out/manifest.json" ] && [ $force -eq 0 ]; then ok "dataset $theme/$scale-$seed is ready: ${out#"$ROOT/"}"; return; fi
   mkdir -p "$out"
+  rm -f "$out/manifest.json" "$out/samples.json"   # written last: until then the dataset is not ready
   note "generating the history of $theme, scale $scale, seed $seed (once; cached in ${out#"$ROOT/"})"
   # capped: the generator keeps the post plan in memory (~150 MB at scale l), never the whole machine
   docker run --rm --memory "${POLY_DATA_MEMORY:-1500m}" --memory-swap "${POLY_DATA_MEMORY:-1500m}" --user "$(id -u):$(id -g)" \
@@ -487,18 +488,24 @@ cmd_import() {
   data_args "$@"
   require_docker; check_app
   local engine; engine=$(running_of db) || die "no DB is running: poly db up"
-  cmd_data "$@" >/dev/null || exit 1
+  cmd_data "$@" || exit 1
   local num; num=$(basename "$lab" | sed -E 's/^0*([0-9]+).*/\1/')
   local st="$STATE_DIR/import/$theme-$scale-$seed-$engine.json"
   mkdir -p "$STATE_DIR/import"
+  local other; other=$(import_state_of "$engine" | grep -vxF "$st" || true)
+  [ -z "$other" ] || die "$engine already holds another import ($(basename "$other" .json)): poly db reset, then import"
+  # a state of a volume that is gone was removed by import_state_of; bind this one to the current volume
+  [ -f "$st" ] || echo '{}' > "$st"
+  json_set "$st" volume "$(volume_stamp "$engine")"
   note "reference data"
   cmd_seed "$theme/01" >/dev/null || die "seed failed"
   note "importing $theme/$scale-$seed into $(basename "$lab") on $engine (lab $num entities; progress: ${st#"$ROOT/"})"
   # shellcheck disable=SC2046
-  docker run --rm --user "$(id -u):$(id -g)" $(docker_net_args) -v "$ROOT/tools:/work/tools:ro" \
+  [[ "$jobs" =~ ^[0-9]+$ ]] && [ "$jobs" -ge 1 ] && [ "$jobs" -le 16 ] || die "--jobs is 1..16 (got: $jobs)"
+  docker run --rm --memory 512m --user "$(id -u):$(id -g)" $(docker_net_args) -v "$ROOT/tools:/work/tools:ro" \
     -v "$(dataset_dir):/data:ro" -v "$STATE_DIR/import:/state" "$PY_IMAGE" \
     python -I -u /work/tools/data/importer.py /data "/state/$(basename "$st")" "$(container_app_url)" --lab "$num" --jobs "$jobs" \
-    || die "import stopped: fix and run it again — it resumes where it stopped"
+    || die "import stopped: fix and run it again — it resumes where it stopped (the contract: tracks/$theme/stage2/import.yaml)"
   ok "imported"
 }
 
@@ -506,18 +513,53 @@ cmd_import() {
 # The default name is the last import of the running engine (theme-scale-seed-engine[-broker]).
 SNAP_DIR="$ROOT/.poly/snapshots"
 volume_of() { case "$1" in postgres) echo sqlpolygon-pg-data ;; *) echo "sqlpolygon-$1-data" ;; esac; }
+# The identity of a DB volume: an import state records it, so a state never outlives the data it describes
+# (poly stop --wipe, uninstall, a volume removed by hand).
+volume_stamp() { docker volume inspect -f '{{.CreatedAt}}' "$(volume_of "$1")" 2>/dev/null; }
+# json_set <file> <key> <value>: one string field of a small JSON file
+json_set() {
+  python3 -I -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d[sys.argv[2]]=sys.argv[3]; json.dump(d, open(p,"w"), indent=1)' "$1" "$2" "$3" 2>/dev/null \
+  || docker run --rm --user "$(id -u):$(id -g)" -v "$(dirname "$1"):/d" "$PY_IMAGE" python -I -c \
+     'import json,sys; p="/d/"+sys.argv[1]; d=json.load(open(p)); d[sys.argv[2]]=sys.argv[3]; json.dump(d, open(p,"w"), indent=1)' "$(basename "$1")" "$2" "$3"
+}
+json_get() { sed -n "s/.*\"$2\": *\"\\([^\"]*\\)\".*/\\1/p" "$1" 2>/dev/null | head -1; }
+# The import state of the running engine's data: the one whose volume stamp matches (stale ones are removed)
+import_state_of() {
+  local e="$1" f stamp; stamp=$(volume_stamp "$e")
+  for f in "$STATE_DIR/import/"*"-$e.json"; do
+    [ -f "$f" ] || continue
+    local v; v=$(json_get "$f" volume)
+    if [ -n "$v" ] && [ "$v" != "$stamp" ]; then rm -f "$f"; continue; fi   # its volume is gone
+    echo "$f"
+  done
+}
+forget_import() {   # the data of these engines is gone or replaced
+  local e; for e in "$@"; do rm -f "$STATE_DIR/import/"*"-$e.json" "$STATE_DIR/snapshot-restored-$e"; done
+}
 snap_services() { running_of db; running_of queue || true; }
+snap_check_name() {
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "a snapshot name is letters, digits, '.', '_', '-' (got: $1)"
+}
 snap_default_name() {
-  local e q f; e=$(running_of db) || die "no DB is running"
+  local e q f; e=$(running_of db) || die "no DB is running: poly db up <engine>, or give a name (poly snapshot list)"
   q=$(running_of queue || true)
-  f=$(ls -t "$STATE_DIR/import/"*"-$e.json" 2>/dev/null | head -1)
-  [ -n "$f" ] || die "nothing imported into $e yet: poly import <lab>, or give a name"
+  f=$(import_state_of "$e")
+  [ -n "$f" ] || die "nothing imported into $e: give a name (poly snapshot list), or poly import <lab>"
+  [ "$(echo "$f" | wc -l)" -eq 1 ] || die "several imports recorded for $e: give a name"
   basename "$f" .json | sed "s/\$/${q:+-$q}/"
+}
+snap_start() { local svc; for svc in "$@"; do "${COMPOSE[@]}" --profile "$svc" up -d "$svc" >/dev/null 2>&1; wait_healthy "$svc"; done; }
+snap_stop() {
+  local svc; for svc in "$@"; do
+    "${COMPOSE[@]}" --profile "$svc" stop "$svc" >/dev/null 2>&1
+    [ -z "$(docker ps -q --filter "name=^${PROJECT}-${svc}-")" ] || die "$svc did not stop: its data is not copied"
+  done
 }
 cmd_snapshot() {
   local sub="${1:-list}"; shift || true
   require_docker
   local name="${1:-}" dir svc vol
+  [ -z "$name" ] || snap_check_name "$name"
   case "$sub" in
     list)
       [ -d "$SNAP_DIR" ] && [ -n "$(ls -A "$SNAP_DIR" 2>/dev/null)" ] || { echo "no snapshots"; return; }
@@ -529,48 +571,62 @@ cmd_snapshot() {
       dir="$SNAP_DIR/$name"
       [ -e "$dir" ] && die "snapshot $name exists: poly snapshot rm $name"
       local svcs engine st_file; svcs=$(snap_services); engine=$(running_of db) || die "no DB is running"
-      # the import state (T0, the dataset fingerprint) belongs to the data: without it a restored DB has no T0
-      st_file=$(ls "$STATE_DIR/import/"*"-$engine.json" 2>/dev/null | head -1)
+      st_file=$(import_state_of "$engine")
       [ -n "$st_file" ] || die "no import state for $engine: snapshot what poly import loaded"
+      [ "$(echo "$st_file" | wc -l)" -eq 1 ] || die "several imports recorded for $engine: poly db reset and import one"
+      # room: the compressed copy is smaller than the volume; ask for the volume's size to be safe
+      local need=0 free; for svc in $svcs; do
+        need=$(( need + $(docker run --rm -v "$(volume_of "$svc"):/v:ro" "$PY_IMAGE" du -sk /v | cut -f1) )); done
+      mkdir -p "$SNAP_DIR"; free=$(df -Pk "$SNAP_DIR" | awk 'NR==2 {print $4}')
+      [ "$free" -gt "$need" ] || die "not enough disk for the snapshot: $((need / 1024)) MB needed, $((free / 1024)) MB free"
       mkdir -p "$dir"
       cp "$st_file" "$dir/" || die "cannot copy the import state"
       note "stopping $(echo $svcs) to copy their data"
-      for svc in $svcs; do "${COMPOSE[@]}" --profile "$svc" stop "$svc" >/dev/null 2>&1; done
+      # whatever happens from here, the services come back and a half-written snapshot does not stay
+      trap 'snap_start '"$svcs"'; [ -f "'"$dir"'/meta" ] || rm -r -- "'"$dir"'"' EXIT
+      snap_stop $svcs
       for svc in $svcs; do
         vol=$(volume_of "$svc")
         note "copying $vol"
         docker run --rm -v "$vol:/v:ro" -v "$dir:/s" "$PY_IMAGE" \
-          sh -c "tar -C /v -cf - . | gzip -1 > /s/$svc.tar.gz && chown $(id -u):$(id -g) /s/$svc.tar.gz" || die "copy failed"
+          sh -c "tar -C /v -cf - . | gzip -1 > /s/$svc.tar.gz && gzip -t /s/$svc.tar.gz && chown $(id -u):$(id -g) /s/$svc.tar.gz" \
+          || die "copy failed"
       done
       { echo "saved=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; echo "services=$(echo $svcs)"; echo "import=$(basename "$st_file")"; } > "$dir/meta"
-      for svc in $svcs; do "${COMPOSE[@]}" --profile "$svc" start "$svc" >/dev/null 2>&1; wait_healthy "$svc"; done
+      trap - EXIT
+      snap_start $svcs
       ok "snapshot $name: $(du -sh "$dir" | cut -f1)" ;;
     restore)
       [ -n "$name" ] || name=$(snap_default_name)
       dir="$SNAP_DIR/$name"
       [ -f "$dir/meta" ] || die "no snapshot $name. See: poly snapshot list"
       local svcs; svcs=$(sed -n 's/^services=//p' "$dir/meta")
+      for svc in $svcs; do   # check every archive before anything is wiped
+        [ -f "$dir/$svc.tar.gz" ] || die "snapshot $name has no $svc.tar.gz"
+        docker run --rm -v "$dir:/s:ro" "$PY_IMAGE" gzip -t "/s/$svc.tar.gz" || die "snapshot $name: $svc.tar.gz is damaged — nothing was changed"
+      done
+      note "replacing the data of $(echo $svcs) with snapshot $name"
+      forget_import $svcs                     # the old data's import is gone from here on, whatever happens next
+      snap_stop $svcs
       for svc in $svcs; do
         vol=$(volume_of "$svc")
         note "restoring $svc"
-        "${COMPOSE[@]}" --profile "$svc" stop "$svc" >/dev/null 2>&1
         docker run --rm -v "$vol:/v" -v "$dir:/s:ro" "$PY_IMAGE" \
-          sh -c "find /v -mindepth 1 -delete && tar -C /v -xzf /s/$svc.tar.gz" || die "restore failed"
+          sh -c "find /v -mindepth 1 -delete && tar -C /v -xzf /s/$svc.tar.gz" || die "restore failed: the data of $svc is incomplete — restore again"
       done
       for svc in $svcs; do
         local other; other=$(running_of "$(kind_of "$svc")" || true)
         [ -n "$other" ] && [ "$other" != "$svc" ] && "${COMPOSE[@]}" --profile "$other" stop "$other" >/dev/null 2>&1
-        "${COMPOSE[@]}" --profile "$svc" up -d "$svc" >/dev/null 2>&1 || die "compose up $svc failed"
-        wait_healthy "$svc"
+        snap_start "$svc"
       done
       mkdir -p "$STATE_DIR/import"
-      if ls "$dir"/*.json >/dev/null 2>&1; then
-        local e; for e in $svcs; do rm -f "$STATE_DIR/import/"*"-$e.json"; done   # the restored data's import, not the old one
-        cp "$dir"/*.json "$STATE_DIR/import/" || die "cannot restore the import state"
-      else
-        warn "the snapshot has no import state (saved by an older poly): T0 of the data is unknown"
-      fi
-      echo "$name" > "$STATE_DIR/snapshot-restored"
+      local f; for f in "$dir"/*.json; do
+        [ -f "$f" ] || { warn "the snapshot has no import state (saved by an older poly): T0 of the data is unknown"; break; }
+        cp "$f" "$STATE_DIR/import/" || die "cannot restore the import state"
+        local e="${f##*-}"; e="${e%.json}"
+        json_set "$STATE_DIR/import/$(basename "$f")" volume "$(volume_stamp "$e")"
+      done
+      for svc in $svcs; do echo "$name" > "$STATE_DIR/snapshot-restored-$svc"; done
       local c; c=$(running_of cache || true)
       [ -n "$c" ] && { cmd_svc cache reset >/dev/null; note "cache $c flushed: it does not match the restored data"; }
       ok "restored $name — restart your service (its in-memory state does not match the data any more)" ;;
@@ -588,6 +644,7 @@ RUNS_DIR="$ROOT/.poly/runs"
 # DB statistics around the measured window: reset before, collect after (db.json in the run dir)
 db_stats() {
   local what="$1" run="$2" e c; e=$(running_of db) || return 0; c=$(container_of "$e")
+  rm -f "$run/db.json.bad"
   case "$e:$what" in
     postgres:reset) docker exec "$c" psql -qAt -U polygon -d polygon -c "SELECT pg_stat_statements_reset()" >/dev/null ;;
     postgres:collect)
@@ -613,6 +670,7 @@ db_stats() {
         const o = db.serverStatus().opcounters;
         print(JSON.stringify(Object.fromEntries(Object.entries(o).map(([k, v]) => [k, Number(v)]))))' > "$run/mongo-ops-before.json" ;;
     mongo:collect)
+      [ -s "$run/mongo-ops-before.json" ] || return 1
       docker exec "$c" mongosh --quiet polygon --eval '
         const b = '"$(cat "$run/mongo-ops-before.json")"', a = db.serverStatus().opcounters;
         const calls = ["query", "getmore", "insert", "update", "delete", "command"].reduce((s, k) => s + (Number(a[k]) - Number(b[k])), 0);
@@ -621,18 +679,19 @@ db_stats() {
                       rows: { $sum: "$docsExamined" } } }, { $sort: { total_ms: -1 } }, { $limit: 15 }]).toArray()
           .map(t => ({ query: `${t._id.op} ${t._id.ns} ${t._id.plan || ""}`, calls: t.calls, total_ms: t.total_ms,
                        mean_ms: t.total_ms / t.calls, rows: t.rows }));
+        db.setProfilingLevel(0);
         print(JSON.stringify({ calls, note: "opcounters (commands such as aggregate included); only operations slower than 20 ms are listed (profiler level 1); rows = docs examined", top }))' > "$run/db.json" ;;
-  esac
+  esac || { [ "$what" = collect ] && mv -f "$run/db.json" "$run/db.json.bad" 2>/dev/null; return 1; }
 }
 
 # meta.json of a run: what was measured, on what — so two runs can be compared, or not
-meta_set() { python3 -I -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d[sys.argv[2]]=sys.argv[3]; json.dump(d, open(p,"w"), indent=1)' "$1/meta.json" "$2" "$3" 2>/dev/null \
-  || docker run --rm --user "$(id -u):$(id -g)" -v "$1:/r" "$PY_IMAGE" python -I -c 'import json,sys; p="/r/meta.json"; d=json.load(open(p)); d[sys.argv[1]]=sys.argv[2]; json.dump(d, open(p,"w"), indent=1)' "$2" "$3"; }
+meta_set() { json_set "$1/meta.json" "$2" "$3"; }
 write_meta() {
-  local run="$1" engine="$2" ds="$3" rates="$4" step="$5" step_s="$6" warmup="$7" label="$8" seed_load="$9"
-  local st="$STATE_DIR/import/$theme-$scale-$seed-$engine.json" c; c=$(container_of "$engine")
+  local run="$1" engine="$2" ds="$3" rates="$4" step="$5" step_s="$6" warmup="$7" label="$8" seed_load="$9" st="${10}"
+  local c; c=$(container_of "$engine")
   local commit; commit=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)
   [ -n "$(git -C "$ROOT" status --porcelain -- tools tracks bin 2>/dev/null)" ] && commit="$commit+changes"
+  local scripts; scripts=$(cat "$ROOT/tools/load/lib.js" "$lab/load/stage2.js" | sha256sum | cut -c1-12)
   local dbconf
   case "$engine" in
     postgres) dbconf=$(docker exec "$c" psql -qAt -U polygon -d polygon -c "SELECT string_agg(name || '=' || setting, ' ' ORDER BY name) FROM pg_settings WHERE name IN ('shared_buffers','work_mem','effective_cache_size','max_connections','server_version')" 2>/dev/null) ;;
@@ -641,30 +700,36 @@ write_meta() {
   esac
   local dblimit; dblimit=$(docker inspect "$c" --format 'cpus={{.HostConfig.NanoCpus}} memory={{.HostConfig.Memory}}' 2>/dev/null)
   RUN="$(basename "$run")" LAB="$(basename "$lab")" ENGINE="$engine" DATASET="$theme/$scale-$seed" RATES="$rates" STEP="$step" \
-  STEP_S="$step_s" WARMUP="$warmup" LABEL="$label" LOAD_SEED="$seed_load" COMMIT="$commit" DBCONF="$dbconf" DBLIMIT="$dblimit" \
-  SNAP="$(cat "$STATE_DIR/snapshot-restored" 2>/dev/null)" CPUS="$(nproc)" MEM="$(free -m | awk '/^Mem:/{print $2}')" \
+  STEP_S="$step_s" WARMUP="$warmup" LABEL="$label" LOAD_SEED="$seed_load" COMMIT="$commit" SCRIPTS="$scripts" DBCONF="$dbconf" \
+  DBLIMIT="$dblimit" SNAP="$(cat "$STATE_DIR/snapshot-restored-$engine" 2>/dev/null)" CPUS="$(nproc)" \
+  MEM="$(free -m 2>/dev/null | awk '/^Mem:/{print $2}')" STATE="$(basename "${st:-none}")" \
   K6="cpus=${POLY_K6_CPUS:-0.5} memory=${POLY_K6_MEMORY:-384m} max_vus=${POLY_K6_MAX_VUS:-50} timeout=10s" \
   docker run --rm --user "$(id -u):$(id -g)" -e RUN -e LAB -e ENGINE -e DATASET -e RATES -e STEP -e STEP_S -e WARMUP -e LABEL \
-    -e LOAD_SEED -e COMMIT -e DBCONF -e DBLIMIT -e SNAP -e CPUS -e MEM -e K6 -v "$run:/r" -v "$STATE_DIR/import:/i:ro" -v "$ds:/d:ro" \
-    "$PY_IMAGE" python -I -c '
+    -e LOAD_SEED -e COMMIT -e SCRIPTS -e DBCONF -e DBLIMIT -e SNAP -e CPUS -e MEM -e K6 -e STATE \
+    -v "$run:/r" -v "$STATE_DIR/import:/i:ro" -v "$ds:/d:ro" "$PY_IMAGE" python -I -c '
 import json, os, datetime as dt
 e = os.environ
 imp = {}
-try: imp = json.load(open("/i/" + os.path.basename("'"$st"'")))
+try: imp = json.load(open("/i/" + e["STATE"]))
 except (OSError, ValueError): pass
 man = json.load(open("/d/manifest.json"))
 json.dump({"run": e["RUN"], "label": e["LABEL"] or None, "lab": e["LAB"], "engine": e["ENGINE"], "dataset": e["DATASET"],
   "dataset_version": man.get("version"), "dataset_fingerprint": imp.get("fingerprint"), "t0": imp.get("t0"),
   "imported_for_lab": imp.get("lab"), "snapshot": e["SNAP"] or None,
   "rates": e["RATES"], "step": e["STEP"], "step_seconds": int(e["STEP_S"]), "warmup": e["WARMUP"], "load_seed": e["LOAD_SEED"],
-  "polygon_commit": e["COMMIT"], "db_config": e["DBCONF"], "db_container": e["DBLIMIT"],
-  "machine": {"cpus": int(e["CPUS"]), "memory_mb": int(e["MEM"])}, "k6": e["K6"],
+  "polygon_commit": e["COMMIT"], "load_scripts": e["SCRIPTS"], "db_config": e["DBCONF"], "db_container": e["DBLIMIT"],
+  "machine": {"cpus": int(e["CPUS"]), "memory_mb": int(e["MEM"] or 0)}, "k6": e["K6"],
   "started": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "status": "running"},
   open("/r/meta.json", "w"), indent=1)' || die "cannot write meta.json"
 }
 
+seconds_of() {   # 30s | 2m -> seconds; anything else dies
+  [[ "$1" =~ ^([0-9]+)(s|m)$ ]] || die "a duration is like 30s or 2m (got: $1)"
+  if [ "${BASH_REMATCH[2]}" = m ]; then echo $(( BASH_REMATCH[1] * 60 )); else echo "${BASH_REMATCH[1]}"; fi
+}
+
 cmd_load() {
-  local rates="10,20,40" step="30s" warmup="20s@10" label="" seed_load=1 args=()
+  local rates="10,20,40" step="30s" warmup="20s@10" label="" seed_load=1 args=() given=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --label) label="${2:-}"; shift 2 ;;
@@ -672,6 +737,7 @@ cmd_load() {
       --rates) rates="${2:-}"; shift 2 ;;
       --step) step="${2:-}"; shift 2 ;;
       --warmup) warmup="${2:-}"; shift 2 ;;
+      --scale|--seed) given=1; args+=("$1" "${2:-}"); shift 2 ;;
       *) args+=("$1"); shift ;;
     esac
   done
@@ -679,50 +745,87 @@ cmd_load() {
   require_docker; check_app
   local engine; engine=$(running_of db) || die "no DB is running: poly db up"
   [ -f "$lab/load/stage2.js" ] || die "$(basename "$lab") has no stage 2 load yet"
+  [[ "$rates" =~ ^[0-9]+(,[0-9]+)*$ ]] || die "--rates is like 10,20,40 (got: $rates)"
+  local step_s warm_s; step_s=$(seconds_of "$step"); warm_s=0
+  if [ "$warmup" != "0" ]; then
+    [[ "$warmup" =~ ^[0-9]+[sm]@[0-9]+$ ]] || die "--warmup is like 20s@10 or 0 (got: $warmup)"
+    warm_s=$(seconds_of "${warmup%@*}")
+  fi
+  # the data the load reads: what was imported into this DB (its scale and seed, unless given)
+  local st; st=$(import_state_of "$engine")
+  if [ $given -eq 0 ] && [ "$(echo "$st" | grep -c .)" -eq 1 ]; then
+    local id; id=$(basename "$st" .json); id=${id%-"$engine"}       # theme-scale-seed
+    scale=$(echo "$id" | cut -d- -f2); seed=$(echo "$id" | cut -d- -f3)
+  fi
+  st="$STATE_DIR/import/$theme-$scale-$seed-$engine.json"
+  [ -f "$st" ] || warn "nothing says $theme/$scale-$seed is imported into $engine — the load reads keys that may not exist"
+  local num; num=$(basename "$lab" | sed -E 's/^0*([0-9]+).*/\1/')
+  local imp_lab; imp_lab=$(sed -n 's/.*"lab": *\([0-9]*\).*/\1/p' "$st" 2>/dev/null | head -1)
+  [ -z "$imp_lab" ] || [ "$imp_lab" = "$num" ] \
+    || warn "the data was imported for lab $imp_lab, not $num: fields and entities of other labs are missing — poly db reset and import"
   local ds; ds=$(dataset_dir)
   [ -f "$ds/manifest.json" ] || die "no dataset $theme/$scale-$seed: poly import $(basename "$lab") --scale $scale"
-  [ -f "$STATE_DIR/import/$theme-$scale-$seed-$engine.json" ] \
-    || warn "nothing says $theme/$scale-$seed is imported into $engine — the load reads keys that may not exist"
+  [ -z "$(docker ps -aq --filter name=^poly-k6$)" ] || die "another poly load is running (container poly-k6): wait, or docker rm -f poly-k6"
   docker run --rm --user "$(id -u):$(id -g)" -v "$ROOT/tools:/work/tools:ro" -v "$ds:/data" "$PY_IMAGE" \
     python -I /work/tools/data/samples.py /data || die "samples failed"
   local run; run="$RUNS_DIR/$(basename "$lab")/$(date -u +%Y%m%d-%H%M%S)"
   mkdir -p "$run"
-  local step_s=${step%s}; [[ "$step" == *m ]] && step_s=$(( ${step%m} * 60 ))
   local nsteps; nsteps=$(echo "$rates" | tr ',' '\n' | grep -c .)
-  # k6 is capped (CPU, memory, requests in flight, a hard time limit): a slow service must not take the machine down
-  local limit_s=$(( (step_s + 10) * nsteps + 120 ))
-  write_meta "$run" "$engine" "$ds" "$rates" "$step" "$step_s" "$warmup" "$label" "$seed_load"
-  local k6=(timeout --kill-after=15 "$limit_s" docker run --rm --init --name poly-k6 --user "$(id -u):$(id -g)" $(docker_net_args) --cpus "${POLY_K6_CPUS:-0.5}" --memory "${POLY_K6_MEMORY:-384m}" --memory-swap "${POLY_K6_MEMORY:-384m}"
+  # k6 is capped (CPU, memory, requests in flight, a hard time limit): a slow service must not take the machine down.
+  # Each step is followed by a pause of the request timeout + 2 s (see lib.js).
+  local limit_s=$(( (step_s + 12) * nsteps + 60 )) warm_limit=$(( warm_s + 60 ))
+  write_meta "$run" "$engine" "$ds" "$rates" "$step" "$step_s" "$warmup" "$label" "$seed_load" "$st"
+  local t0; t0=$(json_get "$st" t0)
+  # --foreground: Ctrl+C reaches docker (which passes it to k6); without it `timeout` runs in a group of its own
+  local k6=(docker run --rm --init --name poly-k6 --user "$(id -u):$(id -g)" $(docker_net_args)
+            --cpus "${POLY_K6_CPUS:-0.5}" --memory "${POLY_K6_MEMORY:-384m}" --memory-swap "${POLY_K6_MEMORY:-384m}"
             -v "$ROOT/tools:/work/tools:ro" -v "$lab:/work/lab:ro" -v "$ds:/data:ro" -v "$run:/out"
-            -e "BASE_URL=$(container_app_url)" -e SAMPLES=/data/samples.json -e OUT=/out
+            -e "BASE_URL=$(container_app_url)" -e SAMPLES=/data/samples.json -e OUT=/out -e "T0=$t0"
             -e "RATES=$rates" -e "STEP=$step" -e "WARMUP=$warmup" -e "MAX_VUS=${POLY_K6_MAX_VUS:-50}" -e "LOAD_SEED=$seed_load")
+  local sampler=""
+  cleanup() {
+    [ -n "$sampler" ] && kill "$sampler" 2>/dev/null
+    docker rm -f poly-k6 >/dev/null 2>&1
+  }
+  local interrupted=0
+  # Ctrl+C reaches k6 too (--foreground below): it stops and still writes its summary — a partial report follows
+  trap 'interrupted=1' INT TERM
+  trap cleanup EXIT
   if [ "$warmup" != "0" ]; then
     note "warm-up ${warmup%@*} at ${warmup#*@} rps (not measured)"
-    "${k6[@]}" -e PHASE=warmup "$K6_IMAGE" run --quiet --summary-mode disabled /work/lab/load/stage2.js >/dev/null 2>"$run/k6-warmup.log" \
-      || { docker rm -f poly-k6 >/dev/null 2>&1; tail -20 "$run/k6-warmup.log"; die "k6 warm-up failed"; }
+    timeout --foreground --kill-after=15 "$warm_limit" "${k6[@]}" -e PHASE=warmup "$K6_IMAGE" run --quiet --summary-mode disabled \
+      /work/lab/load/stage2.js >/dev/null 2>"$run/k6-warmup.log"
+    local wrc=$?
+    [ $interrupted -eq 0 ] || { cleanup; meta_set "$run" status "interrupted in the warm-up"; die "interrupted"; }
+    [ $wrc -eq 0 ] || { cleanup; tail -20 "$run/k6-warmup.log"; meta_set "$run" status "warm-up failed"; die "k6 warm-up failed"; }
+    docker rm -f poly-k6 >/dev/null 2>&1
   fi
-  db_stats reset "$run"
+  db_stats reset "$run" || warn "the DB statistics could not be reset: the server part of the report is left out"
+  # docker stats of the DB, the broker, the cache and k6 itself (a starved k6 shows up as latency), with a time
   local containers; containers=$(for k in db cache queue; do s=$(running_of "$k") && container_of "$s"; done)
-  local sampler=""
-  if [ -n "$containers" ]; then
-    ( for _ in $(seq 1 $(( limit_s / 3 ))); do   # bounded, with a pause: never a busy loop
-        docker stats --no-stream --format '{{.Name}},{{.CPUPerc}},{{.MemUsage}}' $containers >> "$run/docker.csv" 2>/dev/null || break
-        sleep 1
-      done ) &
-    sampler=$!
-    trap 'kill $sampler 2>/dev/null; docker rm -f poly-k6 >/dev/null 2>&1' EXIT
-  fi
+  ( for _ in $(seq 1 $(( limit_s / 2 ))); do   # bounded, with a pause: never a busy loop
+      docker stats --no-stream --format "{{.Name}},{{.CPUPerc}},{{.MemUsage}}" $containers \
+        $(docker ps --format '{{.Names}}' --filter name=^poly-k6$) 2>/dev/null \
+        | sed "s/^/$(date +%s),/" >> "$run/docker.csv"
+      sleep 1
+    done ) &
+  sampler=$!
   note "load: $rates rps, $step each (an open model: the rate does not wait for your service)"
-  "${k6[@]}" -e PHASE=measure "$K6_IMAGE" run --quiet /work/lab/load/stage2.js >/dev/null 2>"$run/k6-measure.log"
+  local t_start; t_start=$(date +%s)
+  meta_set "$run" measure_started "$t_start"
+  timeout --foreground --kill-after=15 "$limit_s" "${k6[@]}" -e PHASE=measure "$K6_IMAGE" run --quiet /work/lab/load/stage2.js \
+    >/dev/null 2>"$run/k6-measure.log"
   local rc=$?
-  docker rm -f poly-k6 >/dev/null 2>&1   # `timeout` stops the docker client, not the container
-  [ -n "$sampler" ] && { kill "$sampler" 2>/dev/null; wait "$sampler" 2>/dev/null; trap - EXIT; }
+  cleanup; trap - INT TERM EXIT
   local status=complete
-  [ $rc -eq 124 ] || [ $rc -eq 137 ] && status="stopped by the time limit (${limit_s}s)"
+  if [ $interrupted -eq 1 ]; then status="interrupted after $(( $(date +%s) - t_start ))s: partial"
+  elif { [ $rc -eq 124 ] || [ $rc -eq 137 ]; } && [ $(( $(date +%s) - t_start )) -ge "$limit_s" ]; then
+    status="stopped by the time limit (${limit_s}s)"
+  elif [ $rc -ne 0 ]; then status="k6 exit $rc: partial"; fi
   [ -f "$run/k6-measure.json" ] || status="failed (k6 exit $rc)"
   meta_set "$run" status "$status"
   [ -f "$run/k6-measure.json" ] || { tail -20 "$run/k6-measure.log"; die "k6 failed"; }
-  db_stats collect "$run"
+  db_stats collect "$run" || warn "the DB statistics could not be collected"
   cmd_report "$run"
 }
 
@@ -738,6 +841,13 @@ cmd_report() {
     [ -d "$1" ] && { echo "${1%/}"; return; }
     ls -d "$RUNS_DIR"/*/*"$1"*/ 2>/dev/null | tail -1 | sed 's#/$##'
   }
+  if [ "$run" = list ]; then
+    local d; for d in $(ls -d "$RUNS_DIR"/*/*/ 2>/dev/null | sort); do
+      printf '%-12s %-16s %-9s %s\n' "$(basename "$(dirname "$d")")" "$(basename "$d")" \
+        "$(json_get "$d/meta.json" engine)" "$(json_get "$d/meta.json" label)"
+    done
+    return 0
+  fi
   if [ -n "$run" ]; then run=$(find_run "$run"); else run=$(ls -td "$RUNS_DIR"/*/*/ 2>/dev/null | head -1); run="${run%/}"; fi
   [ -n "$run" ] && [ -d "$run" ] || die "no such run. Runs are in ${RUNS_DIR#"$ROOT/"}/<lab>/"
   if [ -n "$other" ]; then
@@ -1239,6 +1349,9 @@ cmd_uninstall() {
     echo "  images ($size): ${images[*]}"
   fi
   echo "Untouched: the repo folder, .env, solutions/ and other Docker projects."
+  local d; for d in data snapshots runs; do
+    [ -d "$STATE_DIR/$d" ] && echo "  kept: .poly/$d ($(du -sh "$STATE_DIR/$d" | cut -f1)) — rm -r .poly/$d to free it"
+  done
   [ -n "$volumes" ] && echo "(volumes include the queues' data)"
 
   if [ $yes -eq 0 ]; then
@@ -1249,7 +1362,7 @@ cmd_uninstall() {
   fi
 
   [ -n "$containers" ] && docker rm -f $containers >/dev/null && ok "containers removed"
-  [ -n "$volumes" ]    && docker volume rm $volumes >/dev/null && ok "volumes removed"
+  [ -n "$volumes" ]    && docker volume rm $volumes >/dev/null && forget_import "${ALL_SERVICES[@]}" && ok "volumes removed"
   [ -n "$networks" ]   && docker network rm $networks >/dev/null && ok "networks removed"
   if [ ${#images[@]} -gt 0 ]; then
     docker rmi "${images[@]}" >/dev/null && ok "images removed"

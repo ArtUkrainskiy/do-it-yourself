@@ -6,7 +6,7 @@ Deterministic: the same scale and seed give the same files. Times are integers â
 is the past); `./poly import` turns them into RFC 3339 at the moment of the import (see docs/stage2.md).
 
 Writes <out>/users.ndjson.gz, <out>/posts.ndjson.gz and <out>/manifest.json. Stdlib only."""
-import argparse, array, bisect, hashlib, gzip, json, math, os, random, sys, time, uuid
+import argparse, array, bisect, hashlib, io, gzip, json, math, os, random, sys, time, uuid
 
 VERSION = 2
 SCALES = {"s": 50_000, "m": 500_000, "l": 2_000_000}      # users; everything else follows from them
@@ -123,7 +123,9 @@ def load_fixtures(d):
     return countries, languages, interests
 
 def writer(path):
-    return gzip.open(path, "wt", encoding="utf-8", compresslevel=1, newline="\n")
+    # mtime=0 and no file name in the gzip header: the same data gives the same bytes (and the same sha256)
+    raw = gzip.GzipFile(filename="", mode="wb", fileobj=open(path, "wb"), compresslevel=1, mtime=0)
+    return io.TextIOWrapper(raw, encoding="utf-8", newline="\n")
 
 def line(o): return json.dumps(o, ensure_ascii=False, separators=(",", ":")) + "\n"
 

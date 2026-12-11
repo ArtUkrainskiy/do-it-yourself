@@ -62,6 +62,9 @@ def send(url, entity, no, n, payload):
                 raise SystemExit(f"\n{entity} batch {no}: sent {n} lines, the service accepted {got!r}. Every line must be "
                                  f"stored (a line already there counts as accepted): {raw[:300].decode(errors='replace')}")
             return time.time() - t
+        if status in (404, 405, 501):
+            raise SystemExit(f"\n{entity}: HTTP {status} — your service has no POST /import/{entity}. Stage 2 imports the history "
+                             f"through your API: see tracks/<theme>/stage2/import.yaml")
         if 400 <= status < 500:
             raise SystemExit(f"\n{entity} batch {no}: HTTP {status}: {raw[:500].decode(errors='replace')}")
         wait_s = min(2 ** attempt, 30)
@@ -133,7 +136,6 @@ def main():
                     f.result()
                     with st.lock:
                         es["done"].append(no); sent_lines += n
-                        es["seconds"] = round(es["seconds"] + 0, 1)
                         st.save()
             for no, n, payload in batches(os.path.join(a.dataset, ent["file"]), a.batch, t0, drop):
                 if no in done: continue
@@ -152,6 +154,7 @@ def main():
         print(f"\r{name}: {ent['lines']:,} in {el:,.1f} s ({(ent['lines'] - len(done) * a.batch) / max(el, 1e-9):,.0f} lines/s)"
               + " " * 30, file=sys.stderr, flush=True)
     if not st.d.get("finished"):
+        print("POST /import/finish (your indexes, triggers, backfills)…", file=sys.stderr, flush=True)
         status, raw = post(a.url, "/import/finish", b"", "application/json", timeout=3600)
         if status not in (200, 204): raise SystemExit(f"/import/finish: HTTP {status}: {raw[:300].decode(errors='replace')}")
         st.d["finished"] = True; st.save()

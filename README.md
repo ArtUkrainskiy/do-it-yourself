@@ -135,8 +135,9 @@ tracks/<theme>/<lab>/
   walkthrough.md         walkthrough by DB + interview questions
 ```
 
-The tests do not look at your schema. They check behaviour: correctness, integrity
-(attempts to break the data through the API), and in later stages, budgets under load.
+The tests do not look at your schema. They check behaviour: correctness and integrity (attempts to break the data
+through the API). Stage 2 of a lab adds volume: years of generated history imported through your API, load in
+steps, and a report to compare your own runs — no thresholds to pass (see the lab's README and `docs/stage2.md`).
 
 ## Ports and access
 

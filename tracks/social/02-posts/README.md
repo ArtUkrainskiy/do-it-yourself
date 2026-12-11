@@ -63,6 +63,34 @@ through `POST /users`.
 | 1 — Correctness | the contract (~230 requests, 7 steps) | ready: `./poly check` |
 | 2 — Volume | the history imported through `POST /import/...` (scale s: 50,000 users, 420,000 posts with celebrities and viral tags), then load in steps and a report | ready: `./poly import`, `./poly load` |
 
+## Stage 2: volume
+
+When stage 1 is green. Your service gets one more endpoint pair — **`POST /import/{users,posts}`** and
+`POST /import/finish` — described in [`../stage2/import.yaml`](../stage2/import.yaml): NDJSON batches of up to 5,000
+lines, the ids are the dataset's (UUIDs — if your `users.id` is a `bigserial`, this is where you change it), a batch
+may come twice, answer `{"accepted": N}` with N = all lines of the batch. How to load fast is your choice.
+
+```bash
+./poly db reset                     # an empty DB
+./poly import social/02             # generates the dataset (scale s: 50,000 users, 420,029 posts) once, imports it; resumable
+./poly snapshot save                # the imported state, to start every experiment from
+./poly load social/02 --label "first"          # warm-up, then 10, 20, 40 requests/s for 30 s each, then the report
+# change something, then measure it from the same data:
+./poly snapshot restore             # the DB as it was after the import — schema and indexes included
+# restart your service here; your migrations must run again (apply them on startup)
+./poly load social/02 --label "after: tag feed index"
+./poly report --compare <the first run>        # runs are in .poly/runs/02-posts/
+```
+
+The report: latency by step and by action, `drop` (requests k6 could not even start — all its virtual users were
+waiting for you), the most expensive statements in your DB, statements per HTTP request, CPU of the containers.
+Nothing passes or fails: compare your runs. The walkthrough's stage 2 part is how the references got from seconds
+to milliseconds on the same data.
+
+Before the first `poly load`: put a statement timeout in your DB connection (`statement_timeout`,
+`max_execution_time`, `maxTimeMS`) — when k6 gives up on a request after 10 s, your database does not, and an
+overloaded laptop gets slower still.
+
 ## Useful commands
 
 ```bash
