@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor, FIRST_COMPLETED, wait
 from urllib.parse import urlparse
 
 # entity -> the lab that introduces it; field -> the lab that introduces it (fields not listed: the entity's lab)
-ENTITY_LAB = {"users": 1, "posts": 2, "follows": 3, "blocks": 3}
+ENTITY_LAB = {"users": 1, "posts": 2, "follows": 3, "blocks": 3, "likes": 4, "comments": 4}
 FIELDS = {"users": {"is_private": 3}}
 
 def rfc3339(t0, off):

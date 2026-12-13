@@ -67,7 +67,28 @@ luck on one run and fail on the next: run it a few times.
 | Stage | What is checked | Status |
 |---|---|---|
 | 1 — Correctness | the contract (~410 requests, 6 steps), races | ready: `./poly check` |
-| 2 — Load | a viral post: thousands of likes a second on one row, hot feeds read all the time. This is where a cache and counter sharding come in | planned |
+| 2 — Volume | 1.8 million likes and a viral post: import, load in steps, the report; walkthrough with measurements on three DBs | ready: `./poly load` |
+
+## Stage 2: volume
+
+When stage 1 is green, and after lab 03's stage 2. Two more entities come in: **`POST /import/likes`** and
+**`POST /import/comments`** — see [`../stage2/import.yaml`](../stage2/import.yaml). A like has no id of its own: a
+line whose post and user are already stored is skipped. A reply may arrive in a batch sent at the same time as the
+comment it answers: do not check a foreign key from a comment to a comment per batch.
+
+```bash
+./poly db reset
+./poly import social/04             # + 1,799,800 likes and 157,083 comments; resumable
+./poly snapshot save                # social-04-s-1-<engine>
+./poly load social/04 --label "first"
+./poly snapshot restore             # then restart your service: your migrations run again
+./poly load social/04 --label "after: ..."
+./poly report --compare <the first run>
+```
+
+One post went viral the day before the import: 9,982 likes in a day. The load opens hot posts with their counters,
+likes them (the viral ones all the time), asks who liked them, reads and writes comments, and asks for "hot" over the
+last day, week and month. Try the hot row yourself too: many likes of one post at the same moment.
 
 ## Useful commands
 

@@ -12,12 +12,13 @@ info:
 
     ## How the runner sends it
 
-    - One entity at a time, in this order: `users` → `posts` → `follows` → `blocks` (only those of the labs you have
-      done: `follows` and `blocks` from lab 03). The next entity starts when the
+    - One entity at a time, in this order: `users` → `posts` → `follows` → `blocks` → `likes` → `comments` (only
+      those of the labs you have done: `follows` and `blocks` from lab 03, `likes` and `comments` from lab 04).
+      The next entity starts when the
       previous one has been sent completely, so you may defer indexes, foreign keys or triggers per entity.
     - Within an entity, batches of up to 5,000 lines, **several at once** (4 by default).
     - **A batch may be sent again** (the import resumes after an interruption, a timeout is retried): a line whose
-      `id` is already stored is skipped (for `follows` and `blocks` — whose pair of users is). The answer counts it
+      `id` is already stored is skipped (for `follows`, `blocks` and `likes` — whose pair is). The answer counts it
       as accepted.
     - After the last entity: `POST /import/finish`. Use it or not (204 either way): build indexes, enable triggers,
       start a backfill.
@@ -33,7 +34,8 @@ info:
     ## Ids
 
     Users and posts come with their `id` (a UUID). **Store it as is**: references between entities and the requests
-    of the load phase use these ids. A follow and a block are identified by their pair of users.
+    of the load phase use these ids; comments too. A follow and a block are identified by their pair of users, a
+    like by its post and user.
 
 servers:
   - url: http://localhost:8080
@@ -44,7 +46,7 @@ paths:
       - name: entity
         in: path
         required: true
-        schema: { type: string, enum: [users, posts, follows, blocks] }
+        schema: { type: string, enum: [users, posts, follows, blocks, likes, comments] }
     post:
       summary: A batch of lines of one entity (NDJSON, one JSON object per line).
       requestBody:
@@ -52,7 +54,7 @@ paths:
         content:
           application/x-ndjson:
             schema:
-              description: "lines of #/components/schemas/ImportUser, ImportPost, ImportFollow or ImportBlock, up to 5,000"
+              description: "lines of #/components/schemas/ImportUser, ImportPost, ImportFollow, ImportBlock, ImportLike or ImportComment, up to 5,000"
       responses:
         "200":
           description: Stored (or already there).
@@ -135,3 +137,36 @@ components:
         blocker_id: { type: string, format: uuid }
         blocked_id: { type: string, format: uuid }
         created_at: { type: string, format: date-time }
+
+    ImportLike:
+      description: |
+        Lab 04. `user_id` liked `post_id` at `created_at` (`liked_at` in the API). The lines come grouped by post,
+        oldest first. The like was possible at that moment: both users existed, no block between them, a private
+        author's post was liked by a follower. A user deleted later keeps their likes (lab 04 rules: they do not
+        count while the user is deleted).
+      type: object
+      required: [post_id, user_id, created_at]
+      properties:
+        post_id: { type: string, format: uuid }
+        user_id: { type: string, format: uuid }
+        created_at: { type: string, format: date-time }
+
+    ImportComment:
+      description: |
+        Lab 04. As `POST /posts/{id}/comments` with what the old app stored: `thread_id` — the top-level comment of
+        the thread (null for a top-level one), `reply_to_id` — the comment it answers (null for a top-level one),
+        `deleted_at` — when it was deleted, or null. The lines come grouped by post, oldest first, so a comment comes
+        after the one it answers — **but maybe in a batch that is being sent at the same time**: a reference to
+        another comment may point to a comment you have not stored yet. Check it after the import (or not at all),
+        not per batch: a foreign key from a comment to a comment fails here unless it is checked later.
+      type: object
+      required: [id, post_id, thread_id, reply_to_id, author_id, text, created_at, deleted_at]
+      properties:
+        id: { type: string, format: uuid }
+        post_id: { type: string, format: uuid }
+        thread_id: { type: [string, "null"], format: uuid }
+        reply_to_id: { type: [string, "null"], format: uuid }
+        author_id: { type: string, format: uuid }
+        text: { type: string }
+        created_at: { type: string, format: date-time }
+        deleted_at: { type: [string, "null"], format: date-time }

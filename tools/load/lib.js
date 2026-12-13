@@ -24,7 +24,8 @@ export const BASE = __ENV.BASE_URL || "http://localhost:8080";
 // hundreds of VUs a parsed copy each eats the memory of the machine).
 const FILE = __ENV.SAMPLES || "/data/samples.json";
 export const samples = {};
-for (const k of ["authors", "readers", "tags", "posts", "countries", "viewers", "profiles", "follows", "private_follows", "pending"])
+for (const k of ["authors", "readers", "tags", "posts", "countries", "viewers", "profiles", "follows", "private_follows", "pending",
+                 "hot", "viral", "liked", "commented", "threads"])
   samples[k] = new SharedArray(k, () => JSON.parse(open(FILE))[k] || []);
 
 randomSeed(+(__ENV.LOAD_SEED || 1) * 100003 + __VU);

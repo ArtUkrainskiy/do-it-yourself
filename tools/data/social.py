@@ -6,11 +6,11 @@ social network.
 Deterministic: the same scale and seed give the same files. Times are integers — seconds relative to T0 (negative
 is the past); `./poly import` turns them into RFC 3339 at the moment of the import (see docs/stage2.md).
 
-Writes <out>/{users,posts,follows,blocks}.ndjson.gz and <out>/manifest.json. Each entity has its own random stream:
+Writes <out>/{users,posts,follows,blocks,likes,comments}.ndjson.gz and <out>/manifest.json. Each entity has its own random stream:
 adding an entity does not change the files of the others. Stdlib only."""
 import argparse, array, bisect, hashlib, io, gzip, json, math, os, random, sys, time, uuid
 
-VERSION = 3                           # 3: + follows, blocks (users and posts are the same bytes as in 2)
+VERSION = 4                           # 4: + likes, comments (3: + follows, blocks; the older files keep their bytes)
 SCALES = {"s": 50_000, "m": 500_000, "l": 2_000_000}      # users; everything else follows from them
 # Authors by how much they post over their life in the service: (tier, share of users, posts from, posts to).
 # Inside a tier the count is log-uniform: more authors near the lower end. ~10 posts per user on average:
@@ -33,6 +33,17 @@ COMMUNITY = 150                       # people per community, on average
 PICK = (0.45, 0.40)                   # shares of community and popular picks; the rest is random
 PENDING = 0.25                        # a follow of a private account still waiting for approval
 BLOCKERS = 0.003                      # users who block anyone (stars: all of them)
+# Likes and comments (lab 04). A post is liked by followers of its author — fewer of them, in share, the bigger the
+# audience: about LIKES[0] * sqrt(followers) per post, times a log-normal spread. Posts of public authors also get
+# likes from strangers (hashtags, search), and a few go viral: thousands of strangers within days. Likes come soon
+# after the post: median delay LIKE_DELAY[0] hours, a long tail.
+LIKES = (0.3, 1.0)                    # factor, sigma of the spread
+STRANGERS = 0.2                       # likes from strangers, relative to followers' (public authors only)
+VIRAL = (0.001, 300, 1.3)             # share of public posts, median extra likers, sigma
+LIKE_DELAY = (3.0, 1.6)               # hours: median, sigma of ln
+COMMENTS = (0.06, 0.9, 3000)          # comments per like, sigma, the cap per post
+REPLY = 0.35                          # a comment answers an earlier one
+COMMENT_DELETED = 0.03
 PASSWORD_HASH = "$2b$12$importedimportedimporteOq6eXgJ3sN7mGv2yQpLk8z1cWbHd4uF2"
 
 FIRST = """anna maria olga elena irina natalia tatiana svetlana yulia ekaterina daria sofia alice emma olivia ava mia
@@ -252,6 +263,7 @@ def gen_graph(rng, users, out):
         if r < PICK[0]: m = members[comm[a]]; return m[rng.randrange(len(m))]
         if r < PICK[0] + PICK[1]: return by_rank[popular(rng)]
         return rng.randrange(n)
+    following = (array.array("i"), array.array("i"))       # (target, follower) of `following` relations, for likes
     blocked, nblocks = set(), 0          # pairs a*n+b in both orders: a block and a follow never coexist
     with writer(os.path.join(out, "blocks.ndjson.gz")) as w:
         for a in range(n):
@@ -286,11 +298,84 @@ def gen_graph(rng, users, out):
                 else:   # approved some time after the request
                     o = {"status": "following", "requested_at": max(start, t - rng.randint(0, 3 * 86400)), "followed_at": t}
                 w.write(line({"follower_id": users[a][0], "target_id": users[b][0], **o}))
+                if o["status"] == "following": following[0].append(b); following[1].append(a)
                 nfollows += 1
             if a % 100_000 == 0 and a:
                 print(f"  follows: {a:,} / {n:,} users", file=sys.stderr, flush=True)
     print(f"  follows: {nfollows:,} ({npending:,} pending)", file=sys.stderr, flush=True)
-    return nfollows, nblocks
+    # followers of each account as one array (CSR): followers of b are fol[start[b]:start[b + 1]]
+    targets, followers = following
+    start = array.array("l", [0]) * (n + 1)
+    for b in targets: start[b + 1] += 1
+    for b in range(n): start[b + 1] += start[b]
+    fol, pos = array.array("i", [0]) * len(targets), array.array("l", start)
+    for b, a in zip(targets, followers):
+        fol[pos[b]] = a; pos[b] += 1
+    return nfollows, nblocks, (start, fol), blocked
+
+def gen_activity(rng, users, graph, blocked, out):
+    """likes.ndjson.gz and comments.ndjson.gz, grouped by post in the order of posts.ndjson.gz (read back: the
+    posts are not kept in memory). Every like and comment is possible at its moment: both users exist, they do not
+    block each other, a private author's posts are liked and commented by their followers only, a reply answers a
+    comment that is not gone. Likes of users deleted later stay: they stop counting, and count again on restore."""
+    n = len(users)
+    start, fol = graph
+    index = {u[0]: i for i, u in enumerate(users)}
+    words = WORDS
+    alive = lambda i, t: users[i][1] <= t and (users[i][3] is None or t < users[i][3])
+    def delay(): return int(3600 * math.exp(rng.gauss(math.log(LIKE_DELAY[0]), LIKE_DELAY[1])))
+    nlikes = ncomments = 0
+    with gzip.open(os.path.join(out, "posts.ndjson.gz"), "rt", encoding="utf-8") as src, \
+         writer(os.path.join(out, "likes.ndjson.gz")) as wl, writer(os.path.join(out, "comments.ndjson.gz")) as wc:
+        for k, row in enumerate(src):
+            p = json.loads(row)
+            a, created = index[p["author_id"]], p["created_at"]
+            end = users[a][3] if users[a][3] is not None else 0          # nothing happens to a post after its author left
+            public = not users[a][5]
+            f0, f1 = start[a], start[a + 1]
+            mean = LIKES[0] * math.sqrt(f1 - f0) * math.exp(rng.gauss(0, LIKES[1]))
+            who = [fol[f0 + j] for j in rng.sample(range(f1 - f0), min(f1 - f0, int(mean)))]
+            if public:
+                extra = int(STRANGERS * mean + rng.random())
+                if rng.random() < VIRAL[0]: extra += int(min(n * 0.4, VIRAL[1] * math.exp(rng.gauss(0, VIRAL[2]))))
+                who += [rng.randrange(n) for _ in range(extra)]
+            likes, seen = [], set()
+            for i in who:
+                if i == a or i in seen or a * n + i in blocked: continue
+                t = created + delay()
+                if t >= end or not alive(i, t): continue
+                seen.add(i); likes.append((t, i))
+            likes.sort()
+            for t, i in likes: wl.write(line({"post_id": p["id"], "user_id": users[i][0], "created_at": t}))
+            nlikes += len(likes)
+            # comments: mostly by the people who liked it
+            nc = min(COMMENTS[2], int(len(likes) * COMMENTS[0] * math.exp(rng.gauss(0, COMMENTS[1])) + rng.random()))
+            if not nc: continue
+            pool = [i for _, i in likes] or who
+            if not pool: continue
+            times = sorted(created + delay() for _ in range(nc))
+            done = []                    # (id, author, thread, deleted_at) of the comments written so far
+            for t in times:
+                if t >= end: break
+                i = a if rng.random() < 0.1 else pool[rng.randrange(len(pool))]     # authors answer under their posts
+                if not alive(i, t) or a * n + i in blocked: continue
+                thread = reply = None
+                if done and rng.random() < REPLY:
+                    c = done[rng.randrange(len(done))]
+                    j = c[1]
+                    if (c[3] is None or c[3] > t) and alive(j, t) and j * n + i not in blocked:
+                        thread, reply = c[2] or c[0], c[0]
+                cid = uid(rng)
+                deleted = rng.randint(t, end) if rng.random() < COMMENT_DELETED else None
+                text = " ".join(rng.choices(words, k=rng.randint(1, 25))).capitalize()
+                wc.write(line({"id": cid, "post_id": p["id"], "thread_id": thread, "reply_to_id": reply, "author_id": users[i][0],
+                               "text": text, "created_at": t, "deleted_at": deleted}))
+                done.append((cid, i, thread, deleted))
+                ncomments += 1
+            if k % 1_000_000 == 0 and k:
+                print(f"  likes: {k:,} posts", file=sys.stderr, flush=True)
+    print(f"  likes: {nlikes:,}, comments: {ncomments:,}", file=sys.stderr, flush=True)
+    return nlikes, ncomments
 
 def sha256_of(path):
     h = hashlib.sha256()
@@ -314,12 +399,17 @@ def main():
     print("posts", file=sys.stderr, flush=True)
     n_posts = gen_posts(random.Random(f"{a.seed}:posts"), users, a.out)
     print("graph", file=sys.stderr, flush=True)
-    n_follows, n_blocks = gen_graph(random.Random(f"{a.seed}:graph"), users, a.out)
+    n_follows, n_blocks, graph, blocked = gen_graph(random.Random(f"{a.seed}:graph"), users, a.out)
+    print("likes", file=sys.stderr, flush=True)
+    n_likes, n_comments = gen_activity(random.Random(f"{a.seed}:likes"), users, graph, blocked, a.out)
+    del graph, blocked
     manifest = {"generator": "social", "version": VERSION, "scale": a.scale, "seed": a.seed,
                 "entities": [{"name": "users", "file": "users.ndjson.gz", "lines": n_users},
                              {"name": "posts", "file": "posts.ndjson.gz", "lines": n_posts},
                              {"name": "follows", "file": "follows.ndjson.gz", "lines": n_follows},
-                             {"name": "blocks", "file": "blocks.ndjson.gz", "lines": n_blocks}],
+                             {"name": "blocks", "file": "blocks.ndjson.gz", "lines": n_blocks},
+                             {"name": "likes", "file": "likes.ndjson.gz", "lines": n_likes},
+                             {"name": "comments", "file": "comments.ndjson.gz", "lines": n_comments}],
                 "authors": [{"tier": t_, "share": sh, "posts": [lo, hi]} for t_, sh, lo, hi in AUTHORS],
                 "seconds": round(time.time() - t, 1)}
     for e in manifest["entities"]: e["sha256"] = sha256_of(os.path.join(a.out, e["file"]))   # the importer checks it

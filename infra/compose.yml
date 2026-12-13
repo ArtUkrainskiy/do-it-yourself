@@ -74,6 +74,9 @@ services:
       MYSQL_DATABASE: polygon
       MYSQL_USER: polygon
       MYSQL_PASSWORD: polygon
+      # glibc gives every thread its own malloc arena and keeps freed memory in it: under load mysqld grew past the
+      # 1 GB limit and got OOM-killed (stage 2 of lab 04). Two arenas keep it near what MySQL itself accounts for.
+      MALLOC_ARENA_MAX: "2"
     volumes:
       - ./db/mysql/my.cnf:/etc/mysql/conf.d/polygon.cnf:ro
       - ./db/mysql/init.sql:/docker-entrypoint-initdb.d/00-init.sql:ro

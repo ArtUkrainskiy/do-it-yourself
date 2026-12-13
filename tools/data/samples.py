@@ -13,6 +13,11 @@ With the follow graph (lab 03):
 - follows: "follower target" pairs of `following` relations between active users (uniform), for reads as a
   follower and for unfollows; private_follows: the same with a private target;
 - pending: private accounts by the number of their pending requests.
+With likes and comments (lab 04), over posts of active public authors:
+- hot: posts by the likes they got in the last 7 days; viral: the 3 posts with the most likes in the last day;
+- liked: "user post" pairs of existing likes by active users (uniform), for unlikes and `liked_by_me`;
+- commented: posts by their number of comments; threads: "comment post" of top-level comments by their number
+  of replies.
 Stdlib only."""
 import collections, gzip, json, math, os, random, sys
 
@@ -51,9 +56,10 @@ def main():
         "posts": pick([p for _, p in recent], [w for w, _ in recent], 50_000),
         "countries": pick(list(countries), list(countries.values()), 1_000),
     }
+    private = set()
     graph = os.path.join(d, "follows.ndjson.gz")
-    if os.path.exists(graph):
-        private = set()
+    graph_private = os.path.exists(graph)
+    if graph_private:
         with gzip.open(os.path.join(d, "users.ndjson.gz"), "rt", encoding="utf-8") as f:
             for line in f:
                 u = json.loads(line)
@@ -82,6 +88,49 @@ def main():
             "follows": [f"{users[x]} {users[y]}" for x, y in pairs],
             "private_follows": [f"{users[x]} {users[y]}" for x, y in ppairs],
             "pending": [users[x] for x in pick(p, [pend[x] for x in p], 2_000)] if p else [],
+        })
+    likes = os.path.join(d, "likes.ndjson.gz")
+    if os.path.exists(likes):
+        week, day, pairs, seen = collections.Counter(), collections.Counter(), [], 0
+        with gzip.open(likes, "rt", encoding="utf-8") as f:
+            for line in f:
+                r = json.loads(line)
+                if r["created_at"] > -7 * 86400:
+                    week[r["post_id"]] += 1
+                    if r["created_at"] > -86400: day[r["post_id"]] += 1
+                if r["user_id"] not in active: continue
+                seen += 1
+                if len(pairs) < 20_000: pairs.append((r["user_id"], r["post_id"]))
+                elif (j := rng.randrange(seen)) < 20_000: pairs[j] = (r["user_id"], r["post_id"])
+        ncom, nrep = collections.Counter(), collections.Counter()
+        with gzip.open(os.path.join(d, "comments.ndjson.gz"), "rt", encoding="utf-8") as f:
+            for line in f:
+                c = json.loads(line)
+                if c["deleted_at"] is not None or c["author_id"] not in active: continue
+                ncom[c["post_id"]] += 1
+                if c["thread_id"]: nrep[c["thread_id"]] += 1
+        # which of the candidate posts are by active public authors
+        cand = set(week) | set(ncom) | {p for _, p in pairs}
+        public = {u for u in active if u not in private} if graph_private else active
+        open_post = set()
+        with gzip.open(os.path.join(d, "posts.ndjson.gz"), "rt", encoding="utf-8") as f:
+            for line in f:
+                p = json.loads(line)
+                if p["id"] in cand and p["author_id"] in public: open_post.add(p["id"])
+        tops = {}
+        with gzip.open(os.path.join(d, "comments.ndjson.gz"), "rt", encoding="utf-8") as f:
+            for line in f:
+                c = json.loads(line)
+                if c["thread_id"] is None and c["id"] in nrep and c["post_id"] in open_post: tops[f"{c['id']} {c['post_id']}"] = nrep[c["id"]]
+        h = [x for x in week if x in open_post]
+        cm = [x for x in ncom if x in open_post]
+        th = list(tops)
+        samples.update({
+            "hot": pick(h, [week[x] for x in h], 20_000) if h else [],
+            "viral": [x for x, _ in day.most_common() if x in open_post][:3],
+            "liked": [f"{users[u]} {p}" for u, p in pairs],
+            "commented": pick(cm, [ncom[x] for x in cm], 20_000) if cm else [],
+            "threads": pick(th, [tops[x] for x in th], 10_000) if th else [],
         })
     tmp = out + ".tmp"
     json.dump(samples, open(tmp, "w"))
