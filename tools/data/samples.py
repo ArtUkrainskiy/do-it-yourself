@@ -7,6 +7,12 @@ Every list is drawn *with replacement* by weight, so picking uniformly from it i
 - tags: by how often they are used;
 - posts: by recency (a post's reads fade with a half-life of 7 days), active authors only;
 - countries: by number of users.
+With the follow graph (lab 03):
+- viewers: active users by how many accounts they follow (who follows more, browses more);
+- profiles: active users by followers (a popular profile is opened more);
+- follows: "follower target" pairs of `following` relations between active users (uniform), for reads as a
+  follower and for unfollows; private_follows: the same with a private target;
+- pending: private accounts by the number of their pending requests.
 Stdlib only."""
 import collections, gzip, json, math, os, random, sys
 
@@ -45,10 +51,42 @@ def main():
         "posts": pick([p for _, p in recent], [w for w, _ in recent], 50_000),
         "countries": pick(list(countries), list(countries.values()), 1_000),
     }
+    graph = os.path.join(d, "follows.ndjson.gz")
+    if os.path.exists(graph):
+        private = set()
+        with gzip.open(os.path.join(d, "users.ndjson.gz"), "rt", encoding="utf-8") as f:
+            for line in f:
+                u = json.loads(line)
+                if u.get("is_private"): private.add(u["id"])
+        fin, fout, pend = collections.Counter(), collections.Counter(), collections.Counter()
+        pairs, ppairs, seen, pseen = [], [], 0, 0         # reservoirs: uniform over the relations
+        with gzip.open(graph, "rt", encoding="utf-8") as f:
+            for line in f:
+                r = json.loads(line)
+                fa, fb = r["follower_id"], r["target_id"]
+                if fa not in active or fb not in active: continue
+                if r["status"] != "following": pend[fb] += 1; continue
+                fin[fb] += 1; fout[fa] += 1
+                seen += 1
+                if len(pairs) < 20_000: pairs.append((fa, fb))
+                elif (j := rng.randrange(seen)) < 20_000: pairs[j] = (fa, fb)
+                if fb in private:
+                    pseen += 1
+                    if len(ppairs) < 10_000: ppairs.append((fa, fb))
+                    elif (j := rng.randrange(pseen)) < 10_000: ppairs[j] = (fa, fb)
+        act = sorted(active)
+        p = sorted(pend)
+        samples.update({
+            "viewers": [users[x] for x in pick(act, [1 + fout[x] for x in act], 20_000)],
+            "profiles": [users[x] for x in pick(act, [1 + fin[x] for x in act], 20_000)],
+            "follows": [f"{users[x]} {users[y]}" for x, y in pairs],
+            "private_follows": [f"{users[x]} {users[y]}" for x, y in ppairs],
+            "pending": [users[x] for x in pick(p, [pend[x] for x in p], 2_000)] if p else [],
+        })
     tmp = out + ".tmp"
     json.dump(samples, open(tmp, "w"))
     os.replace(tmp, out)
-    print(f"samples: {len(a):,} authors, {len(t):,} tags, {len(recent):,} recent posts", file=sys.stderr)
+    print(f"samples: {len(per_author):,} authors, {len(t):,} tags, {len(recent):,} recent posts", file=sys.stderr)
 
 if __name__ == "__main__":
     main()

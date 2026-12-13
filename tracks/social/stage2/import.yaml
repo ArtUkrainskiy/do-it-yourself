@@ -12,11 +12,13 @@ info:
 
     ## How the runner sends it
 
-    - One entity at a time, in this order: `users` → `posts` (later labs add more). The next entity starts when the
+    - One entity at a time, in this order: `users` → `posts` → `follows` → `blocks` (only those of the labs you have
+      done: `follows` and `blocks` from lab 03). The next entity starts when the
       previous one has been sent completely, so you may defer indexes, foreign keys or triggers per entity.
     - Within an entity, batches of up to 5,000 lines, **several at once** (4 by default).
     - **A batch may be sent again** (the import resumes after an interruption, a timeout is retried): a line whose
-      `id` is already stored is skipped. The answer counts it as accepted.
+      `id` is already stored is skipped (for `follows` and `blocks` — whose pair of users is). The answer counts it
+      as accepted.
     - After the last entity: `POST /import/finish`. Use it or not (204 either way): build indexes, enable triggers,
       start a backfill.
     - Only the fields of the labs you have done are sent: a field marked "lab 03" is not in the lines while you are
@@ -30,8 +32,8 @@ info:
 
     ## Ids
 
-    Every entity comes with its `id` (a UUID). **Store it as is**: references between entities and the requests of
-    the load phase use these ids.
+    Users and posts come with their `id` (a UUID). **Store it as is**: references between entities and the requests
+    of the load phase use these ids. A follow and a block are identified by their pair of users.
 
 servers:
   - url: http://localhost:8080
@@ -42,7 +44,7 @@ paths:
       - name: entity
         in: path
         required: true
-        schema: { type: string, enum: [users, posts] }
+        schema: { type: string, enum: [users, posts, follows, blocks] }
     post:
       summary: A batch of lines of one entity (NDJSON, one JSON object per line).
       requestBody:
@@ -50,7 +52,7 @@ paths:
         content:
           application/x-ndjson:
             schema:
-              description: "lines of #/components/schemas/ImportUser or ImportPost, up to 5,000"
+              description: "lines of #/components/schemas/ImportUser, ImportPost, ImportFollow or ImportBlock, up to 5,000"
       responses:
         "200":
           description: Stored (or already there).
@@ -109,3 +111,27 @@ components:
         media: { type: array, items: { type: object } }
         created_at: { type: string, format: date-time }
         edited_at: { type: [string, "null"], format: date-time }
+
+    ImportFollow:
+      description: |
+        Lab 03. A relation as the old app stored it, in either state. The lines come grouped by follower. Both users
+        exist (they may be deleted: the relation was made before; lab 03 rules ignore it while they are). There is no
+        follow between two users with a block between them. `followed_at` is null for a pending request; for a
+        follow of a public account it equals `requested_at`.
+      type: object
+      required: [follower_id, target_id, status, requested_at, followed_at]
+      properties:
+        follower_id: { type: string, format: uuid }
+        target_id: { type: string, format: uuid }
+        status: { type: string, enum: [requested, following] }
+        requested_at: { type: string, format: date-time }
+        followed_at: { type: [string, "null"], format: date-time }
+
+    ImportBlock:
+      description: Lab 03. `blocker_id` has blocked `blocked_id` at `created_at` (`blocked_at` in the API).
+      type: object
+      required: [blocker_id, blocked_id, created_at]
+      properties:
+        blocker_id: { type: string, format: uuid }
+        blocked_id: { type: string, format: uuid }
+        created_at: { type: string, format: date-time }

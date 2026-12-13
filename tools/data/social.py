@@ -1,14 +1,16 @@
-"""The history of Kadr for stage 2: users and posts over three years, with the skew of a real social network.
+"""The history of Kadr for stage 2: users, posts and the follow graph over three years, with the skew of a real
+social network.
 
     python social.py --scale s|m|l [--seed 1] --fixtures DIR --out DIR
 
 Deterministic: the same scale and seed give the same files. Times are integers — seconds relative to T0 (negative
 is the past); `./poly import` turns them into RFC 3339 at the moment of the import (see docs/stage2.md).
 
-Writes <out>/users.ndjson.gz, <out>/posts.ndjson.gz and <out>/manifest.json. Stdlib only."""
+Writes <out>/{users,posts,follows,blocks}.ndjson.gz and <out>/manifest.json. Each entity has its own random stream:
+adding an entity does not change the files of the others. Stdlib only."""
 import argparse, array, bisect, hashlib, io, gzip, json, math, os, random, sys, time, uuid
 
-VERSION = 2
+VERSION = 3                           # 3: + follows, blocks (users and posts are the same bytes as in 2)
 SCALES = {"s": 50_000, "m": 500_000, "l": 2_000_000}      # users; everything else follows from them
 # Authors by how much they post over their life in the service: (tier, share of users, posts from, posts to).
 # Inside a tier the count is log-uniform: more authors near the lower end. ~10 posts per user on average:
@@ -23,6 +25,14 @@ AUTHORS = [
 YEAR = 365 * 86400
 SPAN = 3 * YEAR                       # the service is three years old
 AUTHOR_BITS = 22                      # author index in a packed post key: up to 4M users
+# The follow graph. How many accounts a user follows: log-normal (median ~13, mean ~25, a long tail of people who
+# follow thousands). Whom: their community (people they know), the popular accounts (preferential attachment:
+# a few accounts collect a large share of all follows), anyone at random.
+FOLLOWING = (2.6, 1.1, 3000)          # mu, sigma of ln(count), the cap
+COMMUNITY = 150                       # people per community, on average
+PICK = (0.45, 0.40)                   # shares of community and popular picks; the rest is random
+PENDING = 0.25                        # a follow of a private account still waiting for approval
+BLOCKERS = 0.003                      # users who block anyone (stars: all of them)
 PASSWORD_HASH = "$2b$12$importedimportedimporteOq6eXgJ3sN7mGv2yQpLk8z1cWbHd4uF2"
 
 FIRST = """anna maria olga elena irina natalia tatiana svetlana yulia ekaterina daria sofia alice emma olivia ava mia
@@ -155,7 +165,7 @@ def gen_users(n, rng, fx, out):
                  "interests": rng.sample(interests, rng.choice((0, 0, 1, 2, 3, 5))),
                  "created_at": signup, "updated_at": rng.randint(signup, deleted if deleted is not None else 0),
                  "deleted_at": deleted, "is_private": rng.random() < 0.1}
-            users.append((u["id"], signup, nposts, deleted))
+            users.append((u["id"], signup, nposts, deleted, tier, u["is_private"]))
             w.write(line(u))
     return users
 
@@ -190,7 +200,7 @@ def gen_posts(rng, users, out):
     assert len(users) < 1 << AUTHOR_BITS
     month = 30 * 86400
     buckets = [array.array("q") for _ in range(SPAN // month + 2)]
-    for a, (_, signup, nposts, deleted) in enumerate(users):
+    for a, (_, signup, nposts, deleted, *_) in enumerate(users):
         end = deleted if deleted is not None else 0
         for _ in range(nposts):
             created = end - int((end - signup) * rng.random() ** 1.6) + SPAN      # >= 0
@@ -220,6 +230,68 @@ def gen_posts(rng, users, out):
                           "created_at": created, "edited_at": edited}))
     return n
 
+def gen_graph(rng, users, out):
+    """follows.ndjson.gz (grouped by follower, as a dump of the old app's table) and blocks.ndjson.gz.
+    A relation exists only while both users do: its time is between both signups and both deletions."""
+    n = len(users)
+    tiers = {t[0]: i for i, t in enumerate(AUTHORS)}
+    # popularity: stars first, then active authors, ... with some mixing between neighbouring tiers
+    by_rank = sorted(range(n), key=lambda i: tiers[users[i][4]] + rng.random() * 1.5)
+    popular = Zipf(n, 1.0, q=2)
+    ncomm = max(1, n // COMMUNITY)
+    comm = [rng.randrange(ncomm) for _ in range(n)]
+    members = [array.array("l") for _ in range(ncomm)]
+    for i, c in enumerate(comm): members[c].append(i)
+    def window(a, b):
+        start = max(users[a][1], users[b][1])
+        ends = [d for d in (users[a][3], users[b][3]) if d is not None]
+        return start, min(ends + [0])
+    def when(start, end): return end - int((end - start) * rng.random() ** 1.6)   # more of them recently
+    def other(a):
+        r = rng.random()
+        if r < PICK[0]: m = members[comm[a]]; return m[rng.randrange(len(m))]
+        if r < PICK[0] + PICK[1]: return by_rank[popular(rng)]
+        return rng.randrange(n)
+    blocked, nblocks = set(), 0          # pairs a*n+b in both orders: a block and a follow never coexist
+    with writer(os.path.join(out, "blocks.ndjson.gz")) as w:
+        for a in range(n):
+            star = users[a][4] == "star"
+            if not star and rng.random() >= BLOCKERS: continue
+            for _ in range(rng.randint(20, 200) if star else rng.randint(1, 5)):
+                b = rng.randrange(n) if rng.random() < 0.5 else other(a)
+                if b == a or a * n + b in blocked: continue
+                start, end = window(a, b)
+                if start >= end: continue
+                blocked.add(a * n + b); blocked.add(b * n + a); nblocks += 1
+                w.write(line({"blocker_id": users[a][0], "blocked_id": users[b][0], "created_at": when(start, end)}))
+    print(f"  blocks: {nblocks:,}", file=sys.stderr, flush=True)
+    mu, sigma, cap = FOLLOWING
+    nfollows = npending = 0
+    with writer(os.path.join(out, "follows.ndjson.gz")) as w:
+        for a in range(n):
+            want = min(cap, n - 1, int(rng.lognormvariate(mu, sigma)))
+            seen = set()
+            for _ in range(want * 2):
+                if len(seen) >= want: break
+                b = other(a)
+                if b == a or b in seen or a * n + b in blocked: continue
+                start, end = window(a, b)
+                if start >= end: continue
+                seen.add(b)
+                t = when(start, end)
+                if not users[b][5]:
+                    o = {"status": "following", "requested_at": t, "followed_at": t}
+                elif rng.random() < PENDING:
+                    o = {"status": "requested", "requested_at": t, "followed_at": None}; npending += 1
+                else:   # approved some time after the request
+                    o = {"status": "following", "requested_at": max(start, t - rng.randint(0, 3 * 86400)), "followed_at": t}
+                w.write(line({"follower_id": users[a][0], "target_id": users[b][0], **o}))
+                nfollows += 1
+            if a % 100_000 == 0 and a:
+                print(f"  follows: {a:,} / {n:,} users", file=sys.stderr, flush=True)
+    print(f"  follows: {nfollows:,} ({npending:,} pending)", file=sys.stderr, flush=True)
+    return nfollows, nblocks
+
 def sha256_of(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -241,9 +313,13 @@ def main():
     users = gen_users(n_users, random.Random(f"{a.seed}:users"), fx, a.out)
     print("posts", file=sys.stderr, flush=True)
     n_posts = gen_posts(random.Random(f"{a.seed}:posts"), users, a.out)
+    print("graph", file=sys.stderr, flush=True)
+    n_follows, n_blocks = gen_graph(random.Random(f"{a.seed}:graph"), users, a.out)
     manifest = {"generator": "social", "version": VERSION, "scale": a.scale, "seed": a.seed,
                 "entities": [{"name": "users", "file": "users.ndjson.gz", "lines": n_users},
-                             {"name": "posts", "file": "posts.ndjson.gz", "lines": n_posts}],
+                             {"name": "posts", "file": "posts.ndjson.gz", "lines": n_posts},
+                             {"name": "follows", "file": "follows.ndjson.gz", "lines": n_follows},
+                             {"name": "blocks", "file": "blocks.ndjson.gz", "lines": n_blocks}],
                 "authors": [{"tier": t_, "share": sh, "posts": [lo, hi]} for t_, sh, lo, hi in AUTHORS],
                 "seconds": round(time.time() - t, 1)}
     for e in manifest["entities"]: e["sha256"] = sha256_of(os.path.join(a.out, e["file"]))   # the importer checks it

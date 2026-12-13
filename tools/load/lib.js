@@ -24,7 +24,7 @@ export const BASE = __ENV.BASE_URL || "http://localhost:8080";
 // hundreds of VUs a parsed copy each eats the memory of the machine).
 const FILE = __ENV.SAMPLES || "/data/samples.json";
 export const samples = {};
-for (const k of ["authors", "readers", "tags", "posts", "countries"])
+for (const k of ["authors", "readers", "tags", "posts", "countries", "viewers", "profiles", "follows", "private_follows", "pending"])
   samples[k] = new SharedArray(k, () => JSON.parse(open(FILE))[k] || []);
 
 randomSeed(+(__ENV.LOAD_SEED || 1) * 100003 + __VU);
@@ -84,27 +84,34 @@ export function options(actions) {
 export function get(path, action, params = {}) {
   return http.get(BASE + path, Object.assign({ tags: { action }, timeout: TIMEOUT }, params));
 }
-export function post(path, body, action, headers = {}) {
-  return http.post(BASE + path, JSON.stringify(body), { headers: Object.assign({ "Content-Type": "application/json" }, headers),
-                                                         tags: { action }, timeout: TIMEOUT });
+export function post(path, body, action, headers = {}, params = {}) {
+  return http.post(BASE + path, JSON.stringify(body), Object.assign({ tags: { action }, timeout: TIMEOUT }, params,
+                   { headers: Object.assign({ "Content-Type": "application/json" }, headers, params.headers || {}) }));
 }
+export function del(path, action, params = {}) {
+  return http.del(BASE + path, null, Object.assign({ tags: { action }, timeout: TIMEOUT }, params));
+}
+// Answers that are right for the request (a private profile → 403, an unfollow of a relation already gone → 404)
+// are not errors: pass `ok(403, 404)` as `responseCallback`.
+export const ok = (...codes) => http.expectedStatuses({ min: 200, max: 299 }, ...codes);
 
-// A feed page: the first one, or — with probability `scroll` — the next page of a feed this VU saw before.
-const cursors = {};                                     // per VU: action -> [path, cursor]
-export function feed(path, action, scroll = 0.3, limit = 20) {
+// A feed page: the first one, or — with probability `scroll` — the next page of a feed this VU saw before (with
+// the same params: the same viewer).
+const cursors = {};                                     // per VU: action -> [path, cursor, params]
+export function feed(path, action, scroll = 0.3, limit = 20, params = {}) {
   const sep = (p) => (p.includes("?") ? "&" : "?");
   const saved = cursors[action];
   let r;
   if (saved && Math.random() < scroll) {
     delete cursors[action];
-    path = saved[0];
-    r = get(`${path}${sep(path)}limit=${limit}&cursor=${encodeURIComponent(saved[1])}`, action);
+    [path, , params] = saved;
+    r = get(`${path}${sep(path)}limit=${limit}&cursor=${encodeURIComponent(saved[1])}`, action, params);
   } else {
-    r = get(`${path}${sep(path)}limit=${limit}`, action);
+    r = get(`${path}${sep(path)}limit=${limit}`, action, params);
   }
   if (r.status === 200) {
     const c = r.json("next_cursor");
-    if (c) cursors[action] = [path, c];
+    if (c) cursors[action] = [path, c, params];
   }
   return r;
 }

@@ -62,7 +62,31 @@ The tests create their own users and posts. The lab 01 and lab 02 tests must sta
 | Stage | What is checked | Status |
 |---|---|---|
 | 1 — Correctness | the contract (~320 requests, 7 steps) | ready: `./poly check` |
-| 2 — Volume | celebrities with millions of followers, people following thousands; feeds and suggestions under that skew | planned |
+| 2 — Volume | 1.2 million follows with a celebrity skew: import, load in steps, the report; walkthrough with measurements on three DBs | ready: `./poly load` |
+
+## Stage 2: volume
+
+When stage 1 is green, and after lab 02's stage 2 (the import of users and posts is already yours). Two more
+entities come in: **`POST /import/follows`** and **`POST /import/blocks`** — see
+[`../stage2/import.yaml`](../stage2/import.yaml). A follow and a block have no id of their own: a line whose pair of
+users is already stored is skipped (and counted as accepted). Pending requests come as follows with
+`status: requested`.
+
+```bash
+./poly db reset
+./poly import social/03             # 50,000 users, 420,029 posts, 1,202,686 follows, 2,311 blocks; resumable
+./poly snapshot save                # social-03-s-1-<engine>
+./poly load social/03 --label "first"
+./poly snapshot restore             # then restart your service: your migrations run again
+./poly load social/03 --label "after: ..."
+./poly report --compare <the first run>
+```
+
+The graph has the shape of a real one: an account with 11,125 followers (private, 3,735 requests waiting), people
+who follow 1,600 accounts, communities. The load opens profiles, scrolls follower lists, asks "who of my followees
+follows them", asks for suggestions, reads feeds as a viewer, follows and unfollows. Try the heavy writes too: an
+account with thousands of posts going private, the one with 3,735 requests going public, deleting an account with
+8,000 followers.
 
 ## Useful commands
 

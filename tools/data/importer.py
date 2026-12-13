@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor, FIRST_COMPLETED, wait
 from urllib.parse import urlparse
 
 # entity -> the lab that introduces it; field -> the lab that introduces it (fields not listed: the entity's lab)
-ENTITY_LAB = {"users": 1, "posts": 2}
+ENTITY_LAB = {"users": 1, "posts": 2, "follows": 3, "blocks": 3}
 FIELDS = {"users": {"is_private": 3}}
 
 def rfc3339(t0, off):
@@ -82,10 +82,13 @@ def batches(path, size, t0, drop):
                 yield no, len(buf), ("\n".join(buf) + "\n").encode(); no += 1; buf = []
         if buf: yield no, len(buf), ("\n".join(buf) + "\n").encode()
 
-def fingerprint(dataset, man):
-    """sha256 over the manifest's generator, version and the data files (the generator writes their sha256)."""
-    h = hashlib.sha256(f"{man.get('generator')}:{man.get('version')}".encode())
+def fingerprint(dataset, man, lab):
+    """sha256 over the data files the lab imports (the generator writes their sha256): a new entity of a later lab
+    does not change the fingerprint of an earlier lab's import. ("2" is the format of this hash, not the generator's
+    version: the files' hashes say whether the data changed.)"""
+    h = hashlib.sha256(f"{man.get('generator')}:2".encode())
     for e in man["entities"]:
+        if ENTITY_LAB.get(e["name"], 99) > lab: continue
         d = e.get("sha256")
         if d is None:                                  # a dataset from before the generator wrote them
             f, d = hashlib.sha256(), None
@@ -104,7 +107,7 @@ def main():
     a = ap.parse_args()
     man = json.load(open(os.path.join(a.dataset, "manifest.json")))
     st = State(a.state)
-    ident = {"dataset": f"{man['scale']}:{man['seed']}", "fingerprint": fingerprint(a.dataset, man), "lab": a.lab, "batch": a.batch}
+    ident = {"dataset": f"{man['scale']}:{man['seed']}", "fingerprint": fingerprint(a.dataset, man, a.lab), "lab": a.lab, "batch": a.batch}
     for k, v in ident.items():
         if st.d.get(k) not in (None, v):
             raise SystemExit(f"the DB holds an import with another {k} ({st.d[k]}, now {v}): the batches it remembers do not "

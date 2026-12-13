@@ -470,7 +470,14 @@ cmd_data() {
   data_args "$@"
   require_docker
   local out; out=$(dataset_dir)
-  if [ -f "$out/manifest.json" ] && [ $force -eq 0 ]; then ok "dataset $theme/$scale-$seed is ready: ${out#"$ROOT/"}"; return; fi
+  # a dataset of an older generator lacks what later labs import: generate it again (the same seed gives the same
+  # data for the entities it had)
+  local want have; want=$(sed -nE 's/^VERSION = ([0-9]+).*/\1/p' "$ROOT/tools/data/$theme.py")
+  have=$(sed -nE 's/.*"version": *([0-9]+).*/\1/p' "$out/manifest.json" 2>/dev/null | head -1)
+  if [ -f "$out/manifest.json" ] && [ $force -eq 0 ] && [ "$have" = "$want" ]; then
+    ok "dataset $theme/$scale-$seed is ready: ${out#"$ROOT/"}"; return
+  fi
+  [ ! -f "$out/manifest.json" ] || [ "$have" = "$want" ] || note "the dataset is of generator version $have, now $want: generating it again"
   mkdir -p "$out"
   rm -f "$out/manifest.json" "$out/samples.json"   # written last: until then the dataset is not ready
   note "generating the history of $theme, scale $scale, seed $seed (once; cached in ${out#"$ROOT/"})"
@@ -510,7 +517,7 @@ cmd_import() {
 }
 
 # poly snapshot save|restore|list|rm [name]: docker volumes of the running DB and broker, copied while stopped.
-# The default name is the last import of the running engine (theme-scale-seed-engine[-broker]).
+# The default name is the last import of the running engine (theme-lab-scale-seed-engine[-broker]).
 SNAP_DIR="$ROOT/.poly/snapshots"
 volume_of() { case "$1" in postgres) echo sqlpolygon-pg-data ;; *) echo "sqlpolygon-$1-data" ;; esac; }
 # The identity of a DB volume: an import state records it, so a state never outlives the data it describes
@@ -546,7 +553,9 @@ snap_default_name() {
   f=$(import_state_of "$e")
   [ -n "$f" ] || die "nothing imported into $e: give a name (poly snapshot list), or poly import <lab>"
   [ "$(echo "$f" | wc -l)" -eq 1 ] || die "several imports recorded for $e: give a name"
-  basename "$f" .json | sed "s/\$/${q:+-$q}/"
+  # the lab is in the name: an import for lab 03 holds more than one for lab 02 (theme-lab-scale-seed-engine[-broker])
+  local lab; lab=$(sed -nE 's/.*"lab": *([0-9]+).*/\1/p' "$f" | head -1)
+  basename "$f" .json | sed -E "s/^([^-]+)-/\1-$(printf %02d "${lab:-0}")-/; s/\$/${q:+-$q}/"
 }
 snap_start() { local svc; for svc in "$@"; do "${COMPOSE[@]}" --profile "$svc" up -d "$svc" >/dev/null 2>&1; wait_healthy "$svc"; done; }
 snap_stop() {
