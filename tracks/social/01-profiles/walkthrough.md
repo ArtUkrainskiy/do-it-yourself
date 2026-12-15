@@ -1,8 +1,7 @@
 # 01 — Profiles and registration: walkthrough
 
 > Read this **after** the tests pass (or when you are well and truly stuck).
-> Status: the tests pass on reference implementations for PostgreSQL 17, MySQL 8.4 and MongoDB 8.0.
-> The DB-specific claims marked ✔ were checked live on those versions (2026-12-10). Still waiting for the author's review.
+> ✔ marks a claim about a database that was checked live on PostgreSQL 17, MySQL 8.4 and MongoDB 8.0.
 
 Below are the decisions this lab makes you take, and the traps the tests check.
 Each section has a **Postgres / MySQL / Mongo** subsection: the same problem is solved differently.
@@ -49,17 +48,17 @@ was changed**. The tests want **every** taken field in `fields`, and a unique-vi
 first index it hit. So check both fields before writing to fill `fields`; the constraint stays as the backstop for
 races, and its error must map to the right field.
 
-## 3. Reference data "in use" — including deleted users
+## 3. Interests "in use" — including deleted users
 
-`DELETE /countries/QY` → 409 even when the only user has been deleted (it can still be restored).
+`DELETE /interests/{slug}` → 409 even when the only user has been deleted (it can still be restored).
 
 - **Postgres / MySQL:** ✔ a foreign key with `ON DELETE RESTRICT` does this for free, because the soft-deleted row is still
   in the table. Catch the FK error and turn it into 409 `in_use`. Or check before deleting, but then
   remember the race.
-- **Mongo:** there are no foreign keys. You have to check `users.countDocuments({country: "QY"}, {limit: 1})`
-  yourself, and **between the check and the delete someone can register with that country**. Either accept
+- **Mongo:** there are no foreign keys. You have to check `users.countDocuments({interests: slug}, {limit: 1})`
+  yourself, and **between the check and the delete someone can register with that interest**. Either accept
   that (and say so out loud in the interview), or make the two writes collide. A transaction alone does not help:
-  they touch different documents (write skew). With a counter on the country — registration increments it,
+  they touch different documents (write skew). With a counter on the interest — registration increments it,
   delete requires it to be 0, both in transactions — the two hit the same document and one of them fails.
 
 ## 4. The interest tree
@@ -173,5 +172,5 @@ validation of all references before writing to a single document).
 6. UUIDv4 as a primary key in InnoDB: what goes wrong? What about UUIDv7 or bigint?
 7. A FK with `ON DELETE RESTRICT` versus a check in code: what does each guarantee under concurrent load?
 8. Where is the document model genuinely simpler than the relational one in this lab, and where is it harder?
-9. What is write skew? Show where it can happen in this lab (hint: deleting reference data vs. registration in Mongo).
+9. What is write skew? Show where it can happen in this lab (hint: deleting an interest vs. registration in Mongo).
 10. Why is bcrypt deliberately slow, and how does that affect the capacity of a registration endpoint?

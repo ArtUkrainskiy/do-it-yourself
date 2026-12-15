@@ -20,7 +20,7 @@ steps:
     tests: 13-delete-comments
   - id: race
     title: Everyone at once
-    goal: Likes, double taps and comments in parallel — no errors, exact counters that match the lists.
+    goal: Likes, double taps and comments in parallel — no errors, exact counters that match the lists. A race can pass by luck: run this step a few times.
     tests: 14-race-setup [race/*] 14-race-check
   - id: hot
     title: Hot posts

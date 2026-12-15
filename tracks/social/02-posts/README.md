@@ -67,7 +67,7 @@ through `POST /users`.
 
 When stage 1 is green. Your service gets one more endpoint pair — **`POST /import/{users,posts}`** and
 `POST /import/finish` — described in [`../stage2/import.yaml`](../stage2/import.yaml): NDJSON batches of up to 5,000
-lines, the ids are the dataset's (UUIDs — if your `users.id` is a `bigserial`, this is where you change it), a batch
+lines, the ids are the dataset's (UUIDs: store them as they are), a batch
 may come twice, answer `{"accepted": N}` with N = all lines of the batch. How to load fast is your choice.
 
 ```bash

@@ -34,13 +34,12 @@ Where to put your code: your own git repo in `solutions/` (see the root README, 
 | # | Step | What to do | Reference data loaded before it |
 |---|---|---|---|
 | 1 | health | `GET /health` → 200, connect to the DB | — |
-| 2 | countries | CRUD of countries, upsert via `PUT` | `countries.json` |
-| 3 | languages | CRUD of languages | `languages.json` |
-| 4 | interests | the tree: depth ≤ 3, path, moving a subtree, cycles | `interests.json` |
-| 5 | register | registration and profile, case-insensitive username | — |
-| 6 | update | partial update, atomic failures | — |
-| 7 | delete | deletion and restore | — |
-| 8 | search | filters, interest subtree, literal `q`, cursor | — |
+| 2 | reference | countries and languages: upsert via `PUT`, lists | `countries.json`, `languages.json` |
+| 3 | interests | the tree: depth ≤ 3, path, moving a subtree, cycles | `interests.json` |
+| 4 | register | registration and profile, case-insensitive username | — |
+| 5 | update | partial update, atomic failures | — |
+| 6 | delete | deletion and restore | — |
+| 7 | search | filters, interest subtree, literal `q`, cursor | — |
 
 The steps and their tests are in [`lab.yaml`](lab.yaml).
 
@@ -49,7 +48,8 @@ The steps and their tests are in [`lab.yaml`](lab.yaml).
 - `Alice` and `alice` are one user, but the response shows `Alice` as it was typed.
 - Deleting an account **frees username and email immediately**, yet the account can be restored for 30 days,
   as long as nobody has taken them.
-- Reference data that a user points to cannot be deleted — **including deleted users who can still be restored**.
+- Every `id` is a **UUID**. Stage 2 (from lab 02) imports history with its own ids, so choose the key type now.
+- An interest that a user points to cannot be deleted — **including deleted users who can still be restored**.
 - Interest tree: at most 3 levels; a move takes the whole subtree with it; cycles are forbidden.
 - Search by interest includes its subtree; `q` is a literal prefix (`_` and `%` are not wildcards).
 - Pagination is a cursor, not an offset: a new user must not shift the page being read.
@@ -59,8 +59,8 @@ The steps and their tests are in [`lab.yaml`](lab.yaml).
 
 | Stage | What is checked | Status |
 |---|---|---|
-| 1 — Correctness | the contract, validation, uniqueness, deletion and restore, tree, search, pagination (~150 requests, 8 steps) | ready: `./poly check` |
-| 2 — Volume and concurrency | 1M users with skew (half of them in 3 countries, "popular" interests), bulk import from the legacy system, parallel registration races, budgets for search and profile p95 | planned |
+| 1 — Correctness | the contract, validation, uniqueness, deletion and restore, tree, search, pagination (~135 requests, 7 steps) | ready: `./poly check` |
+| 2 — Volume and concurrency | 1M users with skew (half of them in 3 countries, "popular" interests), bulk import from the legacy system, parallel registration races, load in steps with a report (no thresholds) | planned |
 
 ## Useful commands
 

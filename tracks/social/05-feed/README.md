@@ -1,7 +1,7 @@
 # 05 — Home feed
 
 > **Theme:** Kadr social network · **Level:** 4/5 · **DB:** your choice (postgres / mysql / mongo)
-> · **Also available:** a cache (valkey / memcached) and a queue (redpanda / rabbitmq / nats)
+> · **Also available:** a cache (Valkey) and a queue (Redpanda, the Kafka API)
 > · **Needs:** labs 01–04 in the same service
 
 ## The story
@@ -24,7 +24,7 @@ keep building the same service, on the same DB.
 ## What to do
 
 1. Read the contract, especially **What is in the feed** and **When changes show up** at the top.
-2. Start the lab: `./poly start social/05 [postgres|mysql|mongo] [valkey|memcached] [redpanda|rabbitmq|nats]`.
+2. Start the lab: `./poly start social/05 [postgres|mysql|mongo]`.
    It prints where the DB, the cache and the queue are; `./poly status` shows it again.
 3. Design before you write code. Answer for yourself:
    - fan-out on read: which query, which indexes? What does it cost for someone who follows 2,000 accounts?
@@ -72,8 +72,8 @@ The tests that wait for a change retry for up to 5 seconds. The tests of labs 01
 ./poly status                   # what is running and where
 ./poly check -v                 # full requests and responses of the failing step
 ./poly db shell                 # psql / mysql / mongosh
-./poly cache shell              # valkey-cli (memcached: text protocol)
-./poly queue shell              # rpk / rabbitmqctl / a shell in the NATS container
+./poly cache shell              # valkey-cli
+./poly queue shell              # a shell with rpk
 ./poly cache reset              # empty the cache: your feed must rebuild itself
 ./poly queue reset              # recreate the queue with no data
 ```

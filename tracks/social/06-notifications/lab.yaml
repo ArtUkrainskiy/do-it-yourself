@@ -26,5 +26,5 @@ steps:
     tests: 14-gateway
   - id: race
     title: Everyone at once
-    goal: 20 likes at the same moment — one group with 20 actors, one push.
+    goal: 20 likes at the same moment — one group with 20 actors, one push. A race can pass by luck: run this step a few times.
     tests: 15-race-setup [race/*] 15-race-check

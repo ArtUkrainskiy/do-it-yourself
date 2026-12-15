@@ -12,16 +12,11 @@ steps:
     title: The service is up
     goal: GET /health returns 200. Connect to the DB (./poly db url), nothing else yet.
     tests: 00-health
-  - id: countries
-    title: Countries CRUD
-    goal: GET/PUT/DELETE /countries. Code is upper-cased; PUT is an upsert (201 new, 200 updated). The runner loads fixtures/countries.json through your PUT first.
-    tests: 10-countries
-    seed: countries.json
-  - id: languages
-    title: Languages CRUD
-    goal: Same pattern as countries, code is lower-cased, native_name may be null.
-    tests: 11-languages
-    seed: languages.json
+  - id: reference
+    title: Countries and languages
+    goal: GET and PUT /countries and /languages. PUT is an upsert (201 new, 200 updated); country codes are upper-cased, language codes lower-cased. The runner loads fixtures/ through your PUT first.
+    tests: 10-reference
+    seed: countries.json languages.json
   - id: interests
     title: The interest tree
     goal: At most 3 levels, path to the root, a move takes the subtree, cycles are a 422.

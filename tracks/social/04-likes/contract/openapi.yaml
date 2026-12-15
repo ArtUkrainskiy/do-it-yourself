@@ -257,7 +257,7 @@ components:
       type: object
       required: [id, like_count, comment_count, liked_by_me]
       properties:
-        id: { type: string }
+        id: { type: string, format: uuid }
         like_count: { type: integer }
         comment_count: { type: integer }
         liked_by_me: { type: boolean }
@@ -265,7 +265,7 @@ components:
       type: object
       required: [id, post_id, thread_id, author, text, reply_to, created_at, deleted]
       properties:
-        id: { type: string }
+        id: { type: string, format: uuid }
         post_id: { type: string }
         thread_id: { type: [string, "null"], description: "the top-level comment of the thread; null for a top-level comment" }
         author:

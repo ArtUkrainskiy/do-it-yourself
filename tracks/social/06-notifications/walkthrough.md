@@ -1,9 +1,6 @@
 # 06 — Walkthrough: notifications
 
-> Status: the tests pass on reference implementations for PostgreSQL 17, MySQL 8.4 and MongoDB 8.0 (and the
-> lab 01–05 tests stay green on them), and catch the typical mistakes (checked by breaking the references on
-> purpose: 12 mistakes, all caught). The claims marked ✔ were checked live (2026-12-11). Waiting for the author's
-> review.
+> ✔ marks a claim about a database that was checked live on PostgreSQL 17, MySQL 8.4 and MongoDB 8.0.
 
 Read this **after** the lab is green. There is more than one right answer; here are the decisions and the
 traps behind them.

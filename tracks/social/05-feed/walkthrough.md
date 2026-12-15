@@ -1,10 +1,6 @@
 # 05 — Walkthrough: home feed
 
-> Status: the tests pass on reference implementations for PostgreSQL 17, MySQL 8.4 and MongoDB 8.0 with fan-out
-> on read (and the lab 01–04 tests stay green on them), and on a fan-out-on-write reference (PostgreSQL + outbox
-> + Redpanda + Valkey). They catch the typical mistakes of both designs (checked by breaking the references on
-> purpose: 7 mistakes, all caught). The claims marked ✔ were checked live (2026-12-11). Waiting for the
-> author's review.
+> ✔ marks a claim about a database that was checked live on PostgreSQL 17, MySQL 8.4 and MongoDB 8.0.
 
 Read this **after** the lab is green. There is more than one right answer; here are the decisions and the
 traps behind them.
@@ -116,7 +112,9 @@ The cursor is `(created_at, id)`, the same keyset as in lab 02. Over a sorted se
 `created_at` in the API has milliseconds; the DB has microseconds. The app sends back the `created_at` of the
 top post, and the query `created_at > $since` counts that very post: `12:00:00.123456 > 12:00:00.123`. The
 reference hit exactly this ✔. Compare what the API shows: `date_trunc('milliseconds', created_at) > $since`
-in PostgreSQL, or `created_at >= $since + 1 ms` (which can use the index).
+in PostgreSQL, or `created_at >= $since + 1 ms` (which can use the index). Both miss a newer post from the same
+millisecond: with a timestamp of that precision as the position, nothing can tell the two apart. Only a cursor with
+the full value and the id can.
 
 ## 8. The celebrity problem — stage 2
 

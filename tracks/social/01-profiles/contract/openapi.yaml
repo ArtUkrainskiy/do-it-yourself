@@ -14,6 +14,9 @@ info:
       `validation` → 422, `not_found` → 404, `conflict` / `in_use` / `has_children` → 409.
       Keys of `fields` are top-level request fields (`languages`, not `languages[1]`).
       Validation (422) is checked before uniqueness (409). A request answered with 4xx changes nothing.
+    - Every `id` is a **UUID** (any version), lower case. Stage 2 imports years of history with ids of its own, and the
+      later labs keep the same rule for posts and comments: a `bigserial` here means changing the key later.
+    - Countries and languages are plain lists: loaded with `PUT`, read with `GET`, never deleted.
     - Country and language codes are case-insensitive everywhere — path, query, request bodies — and are
       compared after normalisation (`["en", "EN"]` is a duplicate). Interest slugs are matched exactly.
     - Names in a user (country, languages, interests) are always the current names from the reference data.
@@ -74,15 +77,6 @@ paths:
         "201": { $ref: "#/components/responses/Country" }
         "200": { $ref: "#/components/responses/Country" }
         "422": { $ref: "#/components/responses/Validation" }
-    delete:
-      tags: [reference]
-      description: |
-        Cannot delete a country that users reference — including deleted users who can
-        still be restored → 409 `in_use`.
-      responses:
-        "204": { description: Deleted }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/Conflict" }
 
   # ───────────────────────── languages ─────────────────────────
   /languages:
@@ -120,13 +114,6 @@ paths:
         "201": { $ref: "#/components/responses/Language" }
         "200": { $ref: "#/components/responses/Language" }
         "422": { $ref: "#/components/responses/Validation" }
-    delete:
-      tags: [reference]
-      description: Same as for countries — 409 `in_use` if any user (including restorable deleted ones) references it.
-      responses:
-        "204": { description: Deleted }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/Conflict" }
 
   # ───────────────────────── interests ─────────────────────────
   /interests:
@@ -311,7 +298,7 @@ paths:
                 type: object
                 required: [id, username, deleted_at, restore_until]
                 properties:
-                  id: { type: string }
+                  id: { type: string, format: uuid }
                   username: { type: string }
                   deleted_at: { type: string, format: date-time }
                   restore_until: { type: string, format: date-time, description: "deleted_at + 30 days" }
@@ -376,7 +363,7 @@ components:
       required: [name]
       properties:
         name: { type: string, minLength: 1, maxLength: 100 }
-        phone_code: { type: [string, "null"], pattern: "^\\+[0-9]{1,4}$" }
+        phone_code: { type: [string, "null"] }
 
     Language:
       type: object
@@ -475,7 +462,7 @@ components:
       type: object
       required: [id, username, email, display_name, bio, birth_date, country, languages, interests, created_at, updated_at]
       properties:
-        id: { type: string, description: opaque id, the format is your choice }
+        id: { type: string, format: uuid }
         username: { type: string, example: Alice }
         email: { type: string, example: alice@example.com }
         display_name: { type: string }
@@ -514,7 +501,7 @@ components:
       type: object
       required: [id, username, display_name, country]
       properties:
-        id: { type: string }
+        id: { type: string, format: uuid }
         username: { type: string }
         display_name: { type: string }
         country: { type: [string, "null"], description: country code }

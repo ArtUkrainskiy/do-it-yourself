@@ -1,14 +1,9 @@
 # Deletion with restore: username/email are freed immediately,
-# reference data that a restorable user points to cannot be deleted.
+# an interest that a restorable user points to cannot be deleted.
 
-# a dedicated country, language and interest, to check in_use. QY and qy are shared between runs (earlier
-# runs' users may hold them too); only the per-run interest d{{run}} proves that a deleted user locks it.
+# a country to rename later, and an interest of this run to check in_use
 PUT {{host}}/countries/QY
 { "name": "Delete-test land" }
-HTTP *
-
-PUT {{host}}/languages/qy
-{ "name": "Zz delete-test tongue" }
 HTTP *
 
 POST {{host}}/interests
@@ -22,25 +17,15 @@ POST {{host}}/users
   "password": "12345678",
   "display_name": "Frank",
   "country": "QY",
-  "languages": ["en", "qy"],
+  "languages": ["en", "de"],
   "interests": ["d{{run}}"]
 }
 HTTP 201
 [Captures]
 frank_id: jsonpath "$.id"
 
-# reference data in use cannot be deleted
-DELETE {{host}}/countries/QY
-HTTP 409
-[Asserts]
-jsonpath "$.error.code" == "in_use"
-
+# an interest in use cannot be deleted
 DELETE {{host}}/interests/d{{run}}
-HTTP 409
-[Asserts]
-jsonpath "$.error.code" == "in_use"
-
-DELETE {{host}}/languages/qy
 HTTP 409
 [Asserts]
 jsonpath "$.error.code" == "in_use"
@@ -60,13 +45,8 @@ HTTP 404
 DELETE {{host}}/users/frank_{{run}}
 HTTP 404
 
-# the deleted user can still be restored, so the reference data stays locked
+# the deleted user can still be restored, so the interest stays locked
 DELETE {{host}}/interests/d{{run}}
-HTTP 409
-[Asserts]
-jsonpath "$.error.code" == "in_use"
-
-DELETE {{host}}/countries/QY
 HTTP 409
 [Asserts]
 jsonpath "$.error.code" == "in_use"

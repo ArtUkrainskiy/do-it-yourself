@@ -28,7 +28,7 @@ connecting to the DB with the string `./poly start` printed.
 
 ## Working on a lab: step by step
 
-A lab is split into steps (`lab.yaml`): the service is up → countries → languages → the interest tree →
+A lab is split into steps (`lab.yaml`): the service is up → countries and languages → the interest tree →
 registration → … You make one step green, commit, move on. Day to day you need one command:
 
 ```bash
@@ -39,23 +39,23 @@ registration → … You make one step green, commit, move on. Day to day you ne
 social/01-profiles Profiles and registration · db postgres · service http://localhost:8080
 
   ✓ 1 health     The service is up          1 req
-  ✓ 2 countries  Countries CRUD             11 req
-  ✗ 3 languages  Languages CRUD             ← you are here
-  · 4 interests  The interest tree
+  ✓ 2 reference  Countries and languages    9 req
+  ✗ 3 interests  The interest tree          ← you are here
+  · 4 register   Registration and profile
   ...
 
 error: Assert failure
-  --> tracks/social/01-profiles/tests/stage1/11-languages.hurl:12:0
+  --> tracks/social/01-profiles/tests/stage1/12-interests.hurl:12:0
   ...
-Step 3 Languages CRUD: Same pattern as countries, code is lower-cased, native_name may be null.
+Step 3 The interest tree: At most 3 levels, path to the root, a move takes the subtree, cycles are a 422.
 ```
 
 - every run re-checks all the previous steps: a regression is visible at once;
 - the steps after the first red one are not run; `./poly check -v` shows full requests and responses;
-- when a new step turns green, `check` offers to commit your code: `social/01-profiles · step 2/8 countries ✓`.
+- when a new step turns green, `check` offers to commit your code: `social/01-profiles · step 2/7 reference ✓`.
   That history is also your progress;
-- the reference data a step relies on is loaded through your API right before it (countries before the
-  countries step, and so on).
+- the reference data a step relies on is loaded through your API right before it (countries and
+  languages before the reference step, and so on).
 
 Or keep `./poly watch` open in a terminal pane: it re-runs `check` when your service restarts or your code
 changes (`r` re-run, `c` commit, `q` quit). The lab is remembered by `./poly start`; to check another one,
@@ -79,22 +79,22 @@ The commits after green steps go there. One repo for everything is fine — say,
 
 Open the polygon root as the project: `solutions/` is picked up as a second git root. Ready-made run
 configurations are in `.run/` (the "sqlpolygon" folder in the Run menu): `poly check`, `poly check -v`, `poly watch`,
-`poly db up / shell / reset`. Paths in the errors (`tracks/.../11-languages.hurl:12`) are clickable.
+`poly db up / shell / reset`. Paths in the errors (`tracks/.../12-interests.hurl:12`) are clickable.
 
 ## Themes
 
 | Theme | Level | Status |
 |---|---|---|
-| [Kadr social network](tracks/social/) | from simple to medium | lab 01 ready (stage 1) |
-| Ticket booking | from medium to hard | planned |
-| Marketplace (a ready-made system to improve) | expert | planned |
+| [Kadr social network](tracks/social/) | from simple to medium | labs 01–08 ready (stage 1: correctness); stage 2 (volume and load) for 02, 03, 04 |
+| Ticket booking | from medium to hard | later |
+| Marketplace (a ready-made system to improve) | expert | later |
 
-The plan and the open questions are in [BACKLOG.md](BACKLOG.md).
+The plan and the open questions are in [BACKLOG.md](BACKLOG.md) (the author's working notes, in Russian).
 
 ## Commands
 
 ```
-./poly start <lab> [db] [cache] [queue]
+./poly start <lab> [db]
                              start what the lab needs and show the task
 ./poly stop [--wipe]         stop everything (data is kept; --wipe deletes it)
 ./poly status                what is running and how to connect
@@ -120,7 +120,7 @@ the template is `.env.example`.
 ```
 poly, bin/poly           the runner
 infra/compose.yml        PostgreSQL 17 / MySQL 8.4 / MongoDB 8.0 (replica set), equal CPU/RAM limits;
-                         caches Valkey 8 / Memcached; queues Redpanda (Kafka API) / RabbitMQ 4 / NATS JetStream
+                         a cache, Valkey 8; a queue, Redpanda (Kafka API)
 infra/db/*               configs: pg_stat_statements + auto_explain, slow log + performance_schema, profiler
 tools/mocks/push.py      a mock push gateway: records every call, fails on command (`poly mock mode`)
 tools/mocks/search.py    a mock search cluster: versioned documents, fails on command
@@ -137,7 +137,7 @@ tracks/<theme>/<lab>/
 
 The tests do not look at your schema. They check behaviour: correctness and integrity (attempts to break the data
 through the API). Stage 2 of a lab adds volume: years of generated history imported through your API, load in
-steps, and a report to compare your own runs — no thresholds to pass (see the lab's README and `docs/stage2.md`).
+steps, and a report to compare your own runs — no thresholds to pass (see the lab's README).
 
 ## Ports and access
 
@@ -147,17 +147,14 @@ steps, and a report to compare your own runs — no thresholds to pass (see the 
 | MySQL | `127.0.0.1:13306` | `POLY_MYSQL_PORT` |
 | MongoDB | `127.0.0.1:17017` | `POLY_MONGO_PORT` |
 | Valkey (Redis protocol) | `redis://127.0.0.1:16379` | `POLY_VALKEY_PORT` |
-| Memcached | `127.0.0.1:21211` | `POLY_MEMCACHED_PORT` |
 | Redpanda (Kafka protocol) | `127.0.0.1:19092` | `POLY_KAFKA_PORT` |
-| RabbitMQ | `amqp://127.0.0.1:25672`, UI `http://127.0.0.1:25673` | `POLY_RABBITMQ_PORT`, `POLY_RABBITMQ_UI_PORT` |
-| NATS (JetStream) | `nats://127.0.0.1:14222` | `POLY_NATS_PORT` |
 | Push gateway (mock) | `http://127.0.0.1:18090/push` | `POLY_PUSH_PORT` |
 | Search cluster (mock) | `http://127.0.0.1:18091/docs` | `POLY_SEARCH_PORT` |
 | your service | `http://localhost:8080` | `POLY_APP_URL` |
 
-Login/password `polygon` / `polygon`, database `polygon` (RabbitMQ too). One DB, one cache and one queue run
+Login/password `polygon` / `polygon`, database `polygon`. One DB runs
 at a time (`./poly db up mysql` stops postgres); the data of each DB and queue is kept in its own volume between
-runs. Caches keep nothing: they start empty and evict when full (64 MB).
+runs. The cache keeps nothing: it starts empty and evicts when full (64 MB).
 
 On Linux, test containers use `--network host`. On macOS/Windows they reach the service via
 `host.docker.internal`, so there **the service must listen on `0.0.0.0`**, not on `127.0.0.1`.

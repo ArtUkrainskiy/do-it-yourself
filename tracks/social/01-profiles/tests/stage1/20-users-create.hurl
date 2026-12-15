@@ -16,7 +16,7 @@ HTTP 201
 [Captures]
 alice_id: jsonpath "$.id"
 [Asserts]
-jsonpath "$.id" isString
+jsonpath "$.id" matches /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 jsonpath "$.username" == "Alice_{{run}}"
 jsonpath "$.email" == "alice_{{run}}@example.com"
 jsonpath "$.display_name" == "Alice"

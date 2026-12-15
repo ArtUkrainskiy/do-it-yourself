@@ -1,9 +1,7 @@
 # 03 — Walkthrough: follows, private accounts, blocks
 
-> Status: the tests pass on reference implementations for PostgreSQL 17, MySQL 8.4 and MongoDB 8.0 (and the
-> lab 01–02 tests stay green on them), and catch the typical mistakes (checked by breaking the references on
-> purpose: 18 mistakes, all caught). The DB-specific claims marked ✔ were checked live (2026-12-10).
-> Waiting for the author's review. Stage 2 (below): measured on the three DBs on 2026-12-12/13.
+> ✔ marks a claim about a database that was checked live on PostgreSQL 17, MySQL 8.4 and MongoDB 8.0. In stage 2 every
+> number comes from a measured run.
 
 Read this **after** the lab is green. There is more than one right answer; here are the decisions and the
 traps behind them.
@@ -173,6 +171,12 @@ GROUP BY c.id, c.username ORDER BY mutual DESC, lower(c.username) LIMIT 10
 At stage 1 every query was right. Stage 2 asks what they cost when the graph has the shape of a real one: a few
 accounts that everybody follows, people who follow thousands, private accounts with a queue of requests.
 
+At 40 requests a second the p99 went from 52 to 17 ms in PostgreSQL, from 547 to 46 ms in MySQL, from 1,875 to 60 ms in MongoDB.
+Reads got faster by moving work to writes, and the writes pay: deleting a user with 8,515 followers went from 6 ms to
+0.87 s in PostgreSQL. PostgreSQL was fine at this scale already (50,000 users fit in memory), but the same queries over a
+graph ten times bigger read ten times more rows: watch the rows read, not the milliseconds. The full tables and how
+they were taken are in the [appendix](#appendix-the-stage-2-numbers).
+
 ```bash
 ./poly db reset
 ./poly import social/03            # users, posts, then follows and blocks (POST /import/{follows,blocks}); resumable
@@ -188,64 +192,32 @@ blocks. People follow their community and the popular accounts: the median user 
 the busiest 1,603. The most followed account has 11,125 followers, is private and has 3,735 requests waiting; the next
 ones have 9,125 and 8,515. The import contract for the new entities is in `tracks/social/stage2/import.yaml`.
 
-**How the numbers below were taken.** As in lab 02: the same machine (2 CPU, 3.8 GB; the DB capped at 2 CPU / 1 GB, k6
-at 0.5 CPU), steps of 10, 20, 40 requests per second for 30 s after a 20 s warm-up, every run from the same snapshot.
-The mix of `load/stage2.js`: profiles 18%, follower lists 12%, following 5%, followers you know 7%, relationship 12%,
-suggestions 6%, author feeds 12% (half of them a private author read by a follower), hashtag feeds 10%, follow 10%,
-unfollow 5%, follow requests 3%; every request has an `X-Viewer`, picked by how many accounts they follow; profiles are
-picked by followers. *Before*: what you have at this point — lab 02 after its stage 2 plus the lab 03 stage 1
-references (`.poly/reference/*3s.py`). *After*: `.poly/reference/*3v.py`.
-
-| p99 at 40 rps | before | after |
-|---|---|---|
-| PostgreSQL | 52 ms | 17 ms |
-| MySQL | 547 ms | 46 ms |
-| MongoDB | 1,875 ms | 60 ms |
-
-| action, p99 at 40 rps | PostgreSQL | MySQL | MongoDB |
-|---|---|---|---|
-| profile (the counters) | 43 → 10 ms | 68 → 17 ms | 1,086 → 18 ms |
-| followers | 10 → 8 ms | 84 → 18 ms | 4,663 → 28 ms |
-| follow requests | 70 → 9 ms | 691 → 15 ms | 1,190 → 22 ms |
-| suggestions | 95 → 27 ms | 453 → 66 ms | 2,726 → 95 ms |
-| hashtag feed (per viewer) | 23 → 18 ms | 1,161 → 51 ms | 646 → 26 ms |
-| relationship | 14 → 14 ms | 77 → 41 ms | 906 → 100 ms |
-| follow | 9 → 10 ms | 15 → 15 ms | 558 → 38 ms |
-
-The heavy writes are not in the mix: one request each, from the snapshot.
-
-| one request | PostgreSQL | MySQL | MongoDB |
-|---|---|---|---|
-| going private, 2,815 posts | 0.16 → 0.38 s | 0.33 → 0.55 s | **never finishes** → 3.5 s |
-| going public, 3,735 pending requests | 1.7 → 1.7 s | 2.5 → 3.1 s | **never finishes** → 2.8 s |
-| deleting a user who follows 1,603 | 9 → 64 ms | 17 → 97 ms | 53 → 148 ms |
-| deleting a user with 8,515 followers | 6 ms → 0.87 s | 10 ms → 0.72 s | 2.1 → 5.6 s |
-
-Reads got faster by moving work to writes; the second table is the bill. PostgreSQL was fine at this scale already:
-50,000 users fit in memory, and most of its numbers are about the tails. The same queries over a graph ten times
-bigger read ten times more rows — the rows read are what to watch, not the milliseconds.
-
 ## S1. Join after the limit: user lists
+
+> **Lesson.** Take one page from the index first, join after. Joining first reads every follower to show twenty.
 
 A page of followers is "the 20 newest follows of this account, with usernames". The order is `followed_at`, then the
 username — a column of `users`. Whether the database reads 21 rows or all 9,125 depends on whether it can join after
 taking the page.
 
-- **PostgreSQL** can: ✔ `Index Only Scan` on `(target_id, status, followed_at)`, a nested loop into `users`, and an
+- **PostgreSQL** can: `Index Only Scan` on `(target_id, status, followed_at)`, a nested loop into `users`, and an
   `Incremental Sort` that sorts only within equal `followed_at` — 22 rows read for an account with 9,125 followers.
-  But follow requests are ordered by `requested_at`, which was in no index: ✔ all 3,735 requests and a `users` lookup
+  But follow requests are ordered by `requested_at`, which was in no index: all 3,735 requests and a `users` lookup
   each, 17 ms with a warm cache, 151 ms cold. A partial index `(target_id, requested_at DESC) WHERE status = 'requested'`
   → 3 ms.
-- **MySQL** has no incremental sort: ✔ it joins all 3,735 rows and sorts them (25 ms warm, 691 ms p99 under load). Cut
+- **MySQL** has no incremental sort: it joins all 3,735 rows and sorts them (25 ms warm, 691 ms p99 under load). Cut
   the page on `follows` first and join after: find the `requested_at` of the 2 × (limit + 1)-th row after the cursor
   (an index range), take the rows at or after it — ties included — join `users`, sort, cut. If deleted users
-  dropped too many, run it again without the edge. ✔ All 89 pages of the 9,125 followers, 100 at a time, came out
+  dropped too many, run it again without the edge. All 89 pages of the 9,125 followers, 100 at a time, came out
   the same as one full sort.
 - **MongoDB**: the stage 1 pipeline did `$lookup` into `users` for every follower, *then* `$sort` and `$limit` —
-  ✔ 1.3 s per page of a big account under load. Walk the index in order with `find().sort()`, look up the users of
+  1.3 s per page of a big account under load. Walk the index in order with `find().sort()`, look up the users of
   one page.
 
 ## S2. Counters
+
+> **Lesson.** A stored counter is only as right as the list of events that change it. Lock the rows in one order, and retry
+> deadlock victims anyway.
 
 `followers_count` counted on every profile view: 24 ms for the account with 9,125 followers in PostgreSQL; in MongoDB
 the stage 1 reference pulled 9,125 ids into the application and counted them with `$in` (p99 1.1 s under load). A
@@ -256,7 +228,7 @@ requests at once), and — because deleted users are not counted — **deleting 
 - That last one is the bill: deleting a user with 8,515 followers now updates 8,515 rows (6 ms → 0.87 s in PostgreSQL).
 - Two users, two counters, two rows to lock per follow. Lock them in id order and "A follows B" and "B follows A" at
   the same time cannot deadlock. That does not cover a statement that already holds one user's row: a deletion or
-  going public updates the user first, then the others; a follow locks its target before it inserts. ✔ In a race
+  going public updates the user first, then the others; a follow locks its target before it inserts. In a race
   of 1,800 requests on 12 popular accounts (follow, unfollow, block, privacy, approve, delete — 8 at a time),
   PostgreSQL rolled back 13 transactions as deadlock victims and MySQL 21. A victim is rolled back whole: **retry
   it** (the references retry up to 5 times). After the race every counter matched a recount on all three.
@@ -270,8 +242,11 @@ requests at once), and — because deleted users are not counted — **deleting 
 
 ## S3. Visibility per viewer can break the index walk
 
+> **Lesson.** A join that says "visible to me" can make the planner abandon the index order. The viewer's own sets are small: read
+> them first and filter by them.
+
 The hashtag feed is lab 02's index walk plus lab 03's "visible to me": no block in either direction, and a private
-author only if I follow them. In MySQL ✔ the `NOT EXISTS` on blocks became a hash antijoin, the plan stopped walking
+author only if I follow them. In MySQL the `NOT EXISTS` on blocks became a hash antijoin, the plan stopped walking
 `(tag, created_at)` and read all 12,457 posts of `#music` to sort them (2.5 s with a cold cache). The viewer's sets
 are small — whom they blocked or were blocked by (usually nothing), the private accounts they follow (dozens) —
 read them once per request and filter with `author_id NOT IN (...)` and `NOT is_private OR author_id IN (...)`: the
@@ -279,16 +254,19 @@ walk is back, p99 1,161 → 51 ms. MongoDB had no joins to begin with: its stage
 
 ## S4. Friends of friends
 
-Suggestions read everything the viewer's followees follow: for a viewer who follows 1,034 accounts ✔ 23,663 rows in
+> **Lesson.** The middle of a friends-of-friends join is the cost. If the answer must be exact you cannot skip it, but you can stop
+> touching other tables for every row of it.
+
+Suggestions read everything the viewer's followees follow: for a viewer who follows 1,034 accounts 23,663 rows in
 the middle of the join, grouped into 13,620 candidates, for 10 answers. The middle stays — the contract asks for exact
 `mutual` counts. What can go:
 
-- **The table visits** (PostgreSQL). ✔ The plan was index-only, yet it fetched the table 8,458 times: after a bulk
+- **The table visits** (PostgreSQL). The plan was index-only, yet it fetched the table 8,458 times: after a bulk
   load the visibility map is empty until a `VACUUM`. 327 ms → 89 ms after `VACUUM (ANALYZE) follows`. Run it after an
   import; autovacuum gets there, some time later.
 - **A `users` lookup per row of the middle.** Count over `follows` alone, take the candidates whose count can still
   make the top — at least the count at position 3 × limit; ties stay — and look up `users` (deleted, blocked,
-  username for the tie-break) only for those. If deleted users ate the margin, count again without the cut. ✔ 89 →
+  username for the tie-break) only for those. If deleted users ate the margin, count again without the cut. 89 →
   58 ms, the same answers for 43 viewers. In MongoDB the `$lookup` per candidate before the `$sort` was the cost:
   `$setWindowFields` with `$rank` keeps the ties at the cut, then the lookup — p99 2,726 → 95 ms.
 - What products do: compute suggestions in the background, sample the followees, drop the accounts everybody
@@ -296,17 +274,20 @@ the middle of the join, grouped into 13,620 candidates, for 10 answers. The midd
 
 ## S5. One change, thousands of rows
 
-Going public approves every pending request at the moment of the change. ✔ For 3,735 requests in PostgreSQL that is
+> **Lesson.** One click can change thousands of rows. As one transaction it holds locks for seconds (and in MongoDB may never
+> finish); in batches it needs a record of its progress and a rule for readers in between.
+
+Going public approves every pending request at the moment of the change. For 3,735 requests in PostgreSQL that is
 one `UPDATE` of 3,735 rows (158 ms: every row is a new version in three indexes) plus the hashtag counters of the
 account's 1,120 posts (the lab 02 trigger, 104 ms) — and the request holds the user's row and every changed row until
 it commits. 100,000 requests would be tens of seconds of that. Going private, deleting, restoring touch every post of
 the author (`author_private`, `author_active` are copied into posts in MongoDB) and every follower's counter.
 
 In MongoDB the stage 1 design did not survive it. Going private for an account with 2,815 posts is one transaction
-over 2,815 posts and 2,824 hashtag counters. ✔ WiredTiger (a 0.25 GB cache here) rolled it back "because of cache
+over 2,815 posts and 2,824 hashtag counters. WiredTiger (a 0.25 GB cache here) rolled it back "because of cache
 overflow"; `with_transaction` takes that for a transient error and runs it again — 34 times in the 90 s the client
 waited (it keeps trying for 2 minutes).
-While it retried it held the write tickets: ✔ 96 other operations waited in the queue, `killOp` marked them killed
+While it retried it held the write tickets: 96 other operations waited in the queue, `killOp` marked them killed
 and nothing happened, only a restart of `mongod` cleared it. MongoDB's own advice is to keep a transaction under 1,000
 documents.
 
@@ -320,7 +301,7 @@ The reference splits it:
   author has just closed.
 
 The cost is atomicity: during those seconds the counters are partly moved. And big transactions lose to small ones:
-✔ in the same race MongoDB ended with exact counters, but 30 of 1,800 requests waited more than 30 s — a batch of 400
+in the same race MongoDB ended with exact counters, but 30 of 1,800 requests waited more than 30 s — a batch of 400
 documents conflicts with any follow of the same popular accounts and loses again and again, while PostgreSQL and MySQL
 just queued on the row locks: no request waited 30 s there. The whole race took 3.4 minutes in MongoDB.
 
@@ -363,3 +344,44 @@ just queued on the row locks: no request waited 30 s there. The whole race took 
    it hold locks?
 9. "Followers you know" with a cursor: which side of the intersection do you start from, and when does that
    choice flip?
+
+---
+
+## Appendix: the stage 2 numbers
+
+**How the numbers below were taken.** As in lab 02: the same machine (2 CPU, 3.8 GB; the DB capped at 2 CPU / 1 GB, k6
+at 0.5 CPU), steps of 10, 20, 40 requests per second for 30 s after a 20 s warm-up, every run from the same snapshot.
+The mix of `load/stage2.js`: profiles 18%, follower lists 12%, following 5%, followers you know 7%, relationship 12%,
+suggestions 6%, author feeds 12% (half of them a private author read by a follower), hashtag feeds 10%, follow 10%,
+unfollow 5%, follow requests 3%; every request has an `X-Viewer`, picked by how many accounts they follow; profiles are
+picked by followers. *Before*: what you have at this point — lab 02 after its stage 2 plus the lab 03 stage 1
+version of the author's reference implementations (they are not in the repository, to avoid spoilers).
+*After*: their stage 2 version.
+
+| p99 at 40 rps | before | after |
+|---|---|---|
+| PostgreSQL | 52 ms | 17 ms |
+| MySQL | 547 ms | 46 ms |
+| MongoDB | 1,875 ms | 60 ms |
+
+| action, p99 at 40 rps | PostgreSQL | MySQL | MongoDB |
+|---|---|---|---|
+| profile (the counters) | 43 → 10 ms | 68 → 17 ms | 1,086 → 18 ms |
+| followers | 10 → 8 ms | 84 → 18 ms | 4,663 → 28 ms |
+| follow requests | 70 → 9 ms | 691 → 15 ms | 1,190 → 22 ms |
+| suggestions | 95 → 27 ms | 453 → 66 ms | 2,726 → 95 ms |
+| hashtag feed (per viewer) | 23 → 18 ms | 1,161 → 51 ms | 646 → 26 ms |
+| relationship | 14 → 14 ms | 77 → 41 ms | 906 → 100 ms |
+| follow | 9 → 10 ms | 15 → 15 ms | 558 → 38 ms |
+
+The heavy writes are not in the mix: one request each, from the snapshot.
+
+| one request | PostgreSQL | MySQL | MongoDB |
+|---|---|---|---|
+| going private, 2,815 posts | 0.16 → 0.38 s | 0.33 → 0.55 s | **never finishes** → 3.5 s |
+| going public, 3,735 pending requests | 1.7 → 1.7 s | 2.5 → 3.1 s | **never finishes** → 2.8 s |
+| deleting a user who follows 1,603 | 9 → 64 ms | 17 → 97 ms | 53 → 148 ms |
+| deleting a user with 8,515 followers | 6 ms → 0.87 s | 10 ms → 0.72 s | 2.1 → 5.6 s |
+
+These runs were made before the polygon's MySQL got `temptable_max_ram = 128M` and `MALLOC_ARENA_MAX=2` (lab 04), so your
+MySQL is set up slightly differently.

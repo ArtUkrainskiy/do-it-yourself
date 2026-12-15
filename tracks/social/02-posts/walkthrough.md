@@ -1,9 +1,8 @@
 # 02 — Posts and hashtags: walkthrough
 
 > Read this **after** the tests pass (or when you are well and truly stuck).
-> Status: the tests pass on reference implementations for PostgreSQL 17, MySQL 8.4 and MongoDB 8.0, and
-> catch the typical mistakes (checked by breaking the references on purpose). The DB-specific claims marked ✔
-> were checked live on those versions (stage 1: 2026-12-10; stage 2: 2026-12-11). Still waiting for the author's review.
+> ✔ marks a claim about a database that was checked live on PostgreSQL 17, MySQL 8.4 and MongoDB 8.0. In stage 2 every
+> number comes from a measured run.
 
 Each section names the decision the lab forces, the trap the tests check, and how the three DBs differ.
 
@@ -219,7 +218,9 @@ GROUP BY t2.tag ORDER BY posts DESC, t2.tag LIMIT 10
 # Stage 2: 420,000 posts
 
 Stage 1 asked "is it right?". Stage 2 asks "does it stay right and fast when the history is there?" Nothing new in the contract except the
-import; the same queries now run over years of skewed data — and most stage 1 designs that pass every test fall over.
+import; the same queries now run over years of skewed data — and most stage 1 designs that pass every test fall over. At 40 requests a second
+the stage 1 references had a p99 of 4–6 s in PostgreSQL and MongoDB and failed 98% of the requests in MySQL; after the changes below
+the p99 was 106, 382 and 146 ms. The full tables and how they were taken are in the [appendix](#appendix-the-stage-2-numbers).
 
 ```bash
 ./poly import social/02            # dataset s: 50,000 users, 420,029 posts, ~900,000 hashtag links; resumable
@@ -234,32 +235,13 @@ import; the same queries now run over years of skewed data — and most stage 1 
 The import is `POST /import/{users,posts}` (`tracks/social/stage2/import.yaml`): ids come from the dataset, a batch may be sent again,
 answer `{"accepted": N}` for all N lines. How to load fast is yours to decide.
 
-**How the numbers below were taken.** The stage 1 references against the stage 2 ones (`.poly/reference/*2v.py`), each from the same
-snapshot, on the author's machine: 2 CPU, 3.8 GB, the DB container capped at 2 CPU / 1 GB, k6 at 0.5 CPU. Steps of 10, 20 and 40
-requests per second, 30 s each, after a 20 s warm-up; the mix of `load/stage2.js` (feeds 46%, posts 20%, search 10%, autocomplete
-10%, digest 4%, stats 3%, new posts 7%). They are for comparing runs on one machine, not absolute. "p99 at 40" is the 99th percentile
-latency at 40 requests per second.
-
-| | stage 1 at 40 rps | stage 2 at 40 rps |
-|---|---|---|
-| PostgreSQL | p99 3.8 s, 80 requests dropped (all 50 k6 virtual users were busy waiting) | p99 106 ms, nothing dropped |
-| MySQL | 97.6% errors (and 26% already at 10 rps) | p99 146 ms, 0.1% errors |
-| MongoDB | p99 5.6 s, 65 dropped | p99 382 ms, nothing dropped |
-
-By action, p99 at 40 rps, stage 1 → stage 2:
-
-| action | PostgreSQL | MySQL | MongoDB |
-|---|---|---|---|
-| autocomplete | 3778 → 5 ms | timeout → 9 ms | 8710 → 39 ms |
-| digest | 2779 → 20 ms | timeout → 41 ms | 4520 → 78 ms |
-| hashtag feed | 1966 → 8 ms | 97.7% errors → 38 ms | 1802 → 62 ms |
-| search | 7450 → 140 ms | timeout → 3253 ms | 5174 → 5203 ms |
-
-MySQL's stage 1 latencies are mostly of failed requests (97.6% errors at 40 rps, most of them fast) — compare its errors,
-not its milliseconds. Stage 1 numbers of the cheap actions (opening a post: 2 s) are not slow queries — they waited behind the slow ones. One query that
-holds the CPU for 3 s slows down everything else; fix the expensive ones first, then look again.
+Cheap requests were slow too (opening a post: 2 s), but not by themselves: they waited behind the slow ones. One query that holds the
+CPU for 3 s slows down everything else; fix the expensive ones first, then look again.
 
 ## S1. Find the cost: the report, then the plan
+
+> **Lesson.** Do not guess. Take the statement with the largest total time and compare the rows it was expected to read with the
+> rows it read.
 
 `poly report` lists the statements by total time (pg_stat_statements, performance_schema digests, the Mongo profiler) and the number of
 statements per HTTP request. Take the first one, run it with real parameters under `EXPLAIN (ANALYZE, BUFFERS)` / `EXPLAIN ANALYZE` /
@@ -268,11 +250,14 @@ counting on read, walking the wrong index, and an optimizer that guessed wrong.
 
 ## S2. Counting on read does not scale
 
+> **Lesson.** A count on read grows with the history, not with the answer. A stored counter fixes the read; the work is finding
+> every event that changes it, and the hot row it creates.
+
 Autocomplete, the digest and `GET /hashtags/{tag}` count public posts per tag on every request. With `prefix=t` that is 73,000 links
-joined to posts and authors: 187 ms in PostgreSQL ✔, 3.5 s on average in MongoDB under load ✔. It grows with the history, not with the
+joined to posts and authors: 187 ms in PostgreSQL, 3.5 s on average in MongoDB under load. It grows with the history, not with the
 answer (ten tags).
 
-**Counters.** `hashtag_counts(tag, public_posts)`: autocomplete becomes a prefix range over ~17,000 tags — 1.1 ms ✔. The hard part is
+**Counters.** `hashtag_counts(tag, public_posts)`: autocomplete becomes a prefix range over ~17,000 tags — 1.1 ms. The hard part is
 not the table but the list of everything that changes a count, each in **the same transaction** as the change:
 
 - a post is created, edited (its tags change), deleted;
@@ -285,11 +270,11 @@ How each DB keeps them:
 
 - **PostgreSQL**: triggers. Statement-level with transition tables (`REFERENCING NEW TABLE AS changed`) — an import batch of 5,000
   posts updates each counter once, not 5,000 times. A trigger on `users` moves an author's tags when visibility changes.
-- **MySQL**: in the application. ✔ A row deleted by `ON DELETE CASCADE` does **not** fire triggers in MySQL: deleting a post removes its
+- **MySQL**: in the application. A row deleted by `ON DELETE CASCADE` does **not** fire triggers in MySQL: deleting a post removes its
   `post_tags` rows and no trigger on `post_tags` sees it. Either no cascades, or counters in code.
 - **MongoDB**: `$inc` in the same transaction as the post.
 - PostgreSQL, MySQL: update counters **in tag order** — two transactions that touch the same tags in different
-  orders deadlock. ✔ A trigger per `INSERT` locks them in the order of the text (`#b #a` vs `#a #b`): the reference
+  orders deadlock. A trigger per `INSERT` locks them in the order of the text (`#b #a` vs `#a #b`): the reference
   locks all of a post's counters in tag order before writing its tags. MongoDB does not wait, so it does not
   deadlock — it aborts (below).
 - **Who reads what.** A count is right only if the write that changes a post and the write that changes its author
@@ -311,30 +296,34 @@ How each DB keeps them:
 PG and MySQL make the second writer **wait** for the row lock of the counter until the first commits — short
 here, but it serialises every writer of one hot tag: at 1,000 posts per second under one tag, that row is the
 limit. MongoDB **aborts** a transaction that
-writes a document another open transaction wrote, and the driver runs it again: ✔ 765–785 aborted transactions for 400 posts
+writes a document another open transaction wrote, and the driver runs it again: 765–785 aborted transactions for 400 posts
 (two runs). The usual fix
-is to split a hot counter: `{_id: "music#3", tag: "music", n}` with a random slot of 8, reads sum the slots — ✔ 123 aborts, 109 posts/s,
+is to split a hot counter: `{_id: "music#3", tag: "music", n}` with a random slot of 8, reads sum the slots — 123 aborts, 109 posts/s,
 p99 72 ms. Other options: count asynchronously (then "counts are exact right after a post" is no longer true — the contract says it
 is), or keep counters out of the transaction (a crash between the two loses a count).
 
 ## S3. Walk the index in the order of the answer
 
+> **Lesson.** For "the newest N of X", make an index whose order is the answer, and stop after N rows.
+
 A hashtag feed is "the newest 20 public posts with this tag". With only `(tag, post_id)` the planner chooses between two bad plans:
 walk all posts newest first and check each for the tag (fast for a popular tag: 770 posts read for `music`), or read every link of the
-tag and sort (fast for a rare one: 43 links). A tag with ~2,000 posts is bad for both: ✔ 47 ms in PG, and it grows with the history.
+tag and sort (fast for a rare one: 43 links). A tag with ~2,000 posts is bad for both: 47 ms in PG, and it grows with the history.
 
 The fix is an index whose order **is** the answer: `(tag, created_at DESC, post_id DESC)`, with `created_at` copied into the link
-table (a post's time never changes, so the copy never goes stale): ✔ 3.6 ms for the same tag — 21 index entries, then 21 posts.
+table (a post's time never changes, so the copy never goes stale): 3.6 ms for the same tag — 21 index entries, then 21 posts.
 The MySQL reference had this index since stage 1, and still read 415,000 rows — see S4.
 
 - **AND of tags** (`tags=a,b`): walk the **rarest** tag's range and check the others with `EXISTS` (the counters say which is rarest).
 - **OR of tags** (`tags_mode=any`): one index cannot return two ranges in one order. In SQL, one ordered walk per tag, each to
-  `limit+1`, then `UNION` and cut again — two popular tags: 7 ms; under load such queries took 95–195 ms on average before. ✔ MongoDB does it by itself: `tags: {$in:
+  `limit+1`, then `UNION` and cut again — two popular tags: 7 ms; under load such queries took 95–195 ms on average before. MongoDB does it by itself: `tags: {$in:
   [a, b]}` sorted by time is a `SORT_MERGE` of two index scans, 22 keys read.
 
 ## S4. The optimizer needs statistics (MySQL)
 
-✔ MySQL estimated that `deleted_at IS NULL AND NOT is_private` keeps **521 of 52,114** users (1%); in fact it keeps 49,061 (98%). With
+> **Lesson.** A good index does not help if the optimizer expects the wrong number of rows. Give it statistics on skewed columns.
+
+MySQL estimated that `deleted_at IS NULL AND NOT is_private` keeps **521 of 52,114** users (1%); in fact it keeps 49,061 (98%). With
 1% it started the join from users — and read every post of every author: 415,001 rows for the feed of `music`, 3.1 s. Without a
 histogram MySQL guesses the selectivity of a condition on an unindexed column. After
 
@@ -342,19 +331,22 @@ histogram MySQL guesses the selectivity of a condition on an unindexed column. A
 ANALYZE TABLE users UPDATE HISTOGRAM ON is_private, deleted_at WITH 16 BUCKETS;
 ```
 
-the same query starts from `post_tags (tag, created_at, post_id)`: ✔ 2 ms. By default (`MANUAL UPDATE`) histograms are not refreshed: after an import
+the same query starts from `post_tags (tag, created_at, post_id)`: 2 ms. By default (`MANUAL UPDATE`) histograms are not refreshed: after an import
 and after big changes, refresh them (the reference does it in `POST /import/finish`) — or create them with
 `UPDATE HISTOGRAM ... AUTO UPDATE` (8.4), and InnoDB's automatic statistics recalculation refreshes them too. PostgreSQL keeps such statistics by itself
 (autovacuum's `ANALYZE`); run `ANALYZE` after a bulk load anyway — autovacuum gets there later.
 
 ## S5. Substring search
 
-`lower(text) LIKE '%the sea%'` cannot use a B-tree: ✔ 273 ms in PG, a full scan of 420,000 posts.
+> **Lesson.** A B-tree finds prefixes, not substrings. Know which substring index your database has, and when the job belongs to a
+> search engine.
 
-- **PostgreSQL**: `pg_trgm` and `CREATE INDEX ... USING gin (lower(text) gin_trgm_ops)`: ✔ 35 ms — 1,711 candidates by trigrams,
+`lower(text) LIKE '%the sea%'` cannot use a B-tree: 273 ms in PG, a full scan of 420,000 posts.
+
+- **PostgreSQL**: `pg_trgm` and `CREATE INDEX ... USING gin (lower(text) gin_trgm_ops)`: 35 ms — 1,711 candidates by trigrams,
   52 after the recheck. Index: 65 MB for 195 MB of posts, built in 12 s.
 - **MySQL** has no index for `LIKE '%…%'`. The closest is an ngram `FULLTEXT` index, queried with `MATCH ... AGAINST`
-  (other semantics; use it as a prefilter and recheck with `LIKE`). ✔ `FULLTEXT ... WITH PARSER ngram` on these posts did not build: mysqld was killed for memory at the
+  (other semantics; use it as a prefilter and recheck with `LIKE`). `FULLTEXT ... WITH PARSER ngram` on these posts did not build: mysqld was killed for memory at the
   container's 1 GB. Without it MySQL walks posts newest first until 21 match: 5.2 s for a phrase in 52 posts.
 - **MongoDB**: a `$regex` without an anchor reads everything too; `$text` is word-based (different semantics); `$search` is not in the 8.0 community server
   (from 8.2 it needs a separate `mongot` process).
@@ -365,7 +357,9 @@ not an index problem but a search engine's job — lab 08 builds one.
 
 ## S6. Changing the schema of a live table
 
-Moving to the stage 2 design on the snapshot took ✔ 20.5 s to copy `created_at` and `author_id` into 900,000 links (one `UPDATE`),
+> **Lesson.** A schema change on a live table is a long transaction, a lock or a race with the writers, unless you split it up.
+
+Moving to the stage 2 design on the snapshot took 20.5 s to copy `created_at` and `author_id` into 900,000 links (one `UPDATE`),
 1–3 s per B-tree index, 12 s for the trigram index, 0.7 s to fill the counters. On a service that keeps working:
 
 - one `UPDATE` of 900,000 rows is one long transaction — locks, a huge WAL burst, a replica falling behind. In production: batches of a
@@ -381,7 +375,9 @@ Moving to the stage 2 design on the snapshot took ✔ 20.5 s to copy `created_at
 
 ## S7. Overload: the client gives up, the database does not
 
-✔ With the stage 1 MySQL reference at 40 rps, k6 gave up on requests after 10 s — and MySQL kept running them: 192 queries at once, for
+> **Lesson.** A client that gives up does not stop its query. Put the time limit and the concurrency limit on the server side too.
+
+With the stage 1 MySQL reference at 40 rps, k6 gave up on requests after 10 s — and MySQL kept running them: 192 queries at once, for
 nobody, the machine's load average at 105 on 2 cores. The service gets slower, the clients retry, the database does more useless work.
 Put a limit on the server side too: `max_execution_time` (MySQL, for `SELECT`), `statement_timeout` (PG), `maxTimeMS` (Mongo) — and a
 limit on the number of connections the service opens.
@@ -423,3 +419,34 @@ limit on the number of connections the service opens.
    losing case-insensitive search elsewhere?
 10. `created_at::date` gave different answers in staging and production. What happened?
 11. "Related hashtags": write the query. What does it cost for a viral tag, and what would you precompute?
+
+---
+
+## Appendix: the stage 2 numbers
+
+**How the numbers below were taken.** Stage 1 against stage 2 versions of the author's reference implementations (they are not in the repository, to avoid spoilers), each from the same
+snapshot, on the author's machine: 2 CPU, 3.8 GB, the DB container capped at 2 CPU / 1 GB, k6 at 0.5 CPU. Steps of 10, 20 and 40
+requests per second, 30 s each, after a 20 s warm-up; the mix of `load/stage2.js` (feeds 46%, posts 20%, search 10%, autocomplete
+10%, digest 4%, stats 3%, new posts 7%). They are for comparing runs on one machine, not absolute. "p99 at 40" is the 99th percentile
+latency at 40 requests per second.
+
+| | stage 1 at 40 rps | stage 2 at 40 rps |
+|---|---|---|
+| PostgreSQL | p99 3.8 s, 80 requests dropped (all 50 k6 virtual users were busy waiting) | p99 106 ms, nothing dropped |
+| MySQL | 97.6% errors (and 26% already at 10 rps) | p99 146 ms, 0.1% errors |
+| MongoDB | p99 5.6 s, 65 dropped | p99 382 ms, nothing dropped |
+
+By action, p99 at 40 rps, stage 1 → stage 2:
+
+| action | PostgreSQL | MySQL | MongoDB |
+|---|---|---|---|
+| autocomplete | 3778 → 5 ms | timeout → 9 ms | 8710 → 39 ms |
+| digest | 2779 → 20 ms | timeout → 41 ms | 4520 → 78 ms |
+| hashtag feed | 1966 → 8 ms | 97.7% errors → 38 ms | 1802 → 62 ms |
+| search | 7450 → 140 ms | timeout → 3253 ms | 5174 → 5203 ms |
+
+MySQL's stage 1 latencies are mostly of failed requests (97.6% errors at 40 rps, most of them fast) — compare its errors,
+not its milliseconds.
+
+These runs were made before the polygon's MySQL got `temptable_max_ram = 128M` and `MALLOC_ARENA_MAX=2` (lab 04), so your
+MySQL is set up slightly differently.

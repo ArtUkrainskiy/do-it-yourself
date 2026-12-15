@@ -18,8 +18,8 @@ fi
 COMPOSE=(docker compose -f "$ROOT/infra/compose.yml")
 PROJECT="sqlpolygon"
 ENGINES=(postgres mysql mongo)
-CACHES=(valkey memcached)
-QUEUES=(redpanda rabbitmq nats)
+CACHES=(valkey)
+QUEUES=(redpanda)
 MOCKS=(push search)
 ALL_SERVICES=("${ENGINES[@]}" "${CACHES[@]}" "${QUEUES[@]}" "${MOCKS[@]}")
 HURL_IMAGE="ghcr.io/orange-opensource/hurl:7.1.0"
@@ -40,7 +40,7 @@ usage() {
 poly — the sqlpolygon runner
 
 Getting started:
-  poly start <lab> [postgres|mysql|mongo] [valkey|memcached] [redpanda|rabbitmq|nats]
+  poly start <lab> [postgres|mysql|mongo] [valkey] [redpanda]
                                       one command: start what the lab needs and show what to do
   poly stop [--wipe]                  stop everything (data is kept unless --wipe)
   poly setup [<service>...|all]       check the environment and pull images of the chosen services
@@ -62,12 +62,11 @@ Database (one engine at a time):
   poly db logs [-f]                   server log (slow queries, plans, deadlocks)
 
 Cache and queue (labs that need them; `poly start` brings up what the lab needs):
-  poly cache up [valkey|memcached]    start a cache (default $POLY_CACHE)
-  poly queue up [redpanda|rabbitmq|nats]
-                                      start a queue (default $POLY_QUEUE)
+  poly cache up                       start the cache (Valkey)
+  poly queue up                       start the queue (Redpanda, the Kafka API)
   poly cache|queue down               stop it
   poly cache|queue url                connection address for your app
-  poly cache|queue shell              valkey-cli / rpk / rabbitmqctl / a shell in the container
+  poly cache|queue shell              valkey-cli / a shell with rpk
   poly cache|queue reset              empty it (cache: flush; queue: recreate with no data)
 
 Mocks of external systems (labs that need them):
@@ -174,10 +173,7 @@ conn_url() {
     mysql)     echo "mysql://polygon:polygon@127.0.0.1:${POLY_MYSQL_PORT:-13306}/polygon" ;;
     mongo)     echo "mongodb://127.0.0.1:${POLY_MONGO_PORT:-17017}/polygon?directConnection=true" ;;
     valkey)    echo "redis://127.0.0.1:${POLY_VALKEY_PORT:-16379}" ;;
-    memcached) echo "127.0.0.1:${POLY_MEMCACHED_PORT:-21211}" ;;
     redpanda)  echo "127.0.0.1:${POLY_KAFKA_PORT:-19092}  (Kafka bootstrap server)" ;;
-    rabbitmq)  echo "amqp://polygon:polygon@127.0.0.1:${POLY_RABBITMQ_PORT:-25672}/  (UI http://127.0.0.1:${POLY_RABBITMQ_UI_PORT:-25673}, polygon/polygon)" ;;
-    nats)      echo "nats://127.0.0.1:${POLY_NATS_PORT:-14222}  (JetStream on)" ;;
     push)      echo "http://127.0.0.1:${POLY_PUSH_PORT:-18090}/push  (mock push gateway; log: poly mock logs push)" ;;
     search)    echo "http://127.0.0.1:${POLY_SEARCH_PORT:-18091}/docs  (mock search cluster; log: poly mock logs search)" ;;
   esac
@@ -189,10 +185,7 @@ port_of() {
     mysql)    echo "POLY_MYSQL_PORT ${POLY_MYSQL_PORT:-13306}" ;;
     mongo)    echo "POLY_MONGO_PORT ${POLY_MONGO_PORT:-17017}" ;;
     valkey)   echo "POLY_VALKEY_PORT ${POLY_VALKEY_PORT:-16379}" ;;
-    memcached) echo "POLY_MEMCACHED_PORT ${POLY_MEMCACHED_PORT:-21211}" ;;
     redpanda) echo "POLY_KAFKA_PORT ${POLY_KAFKA_PORT:-19092}" ;;
-    rabbitmq) echo "POLY_RABBITMQ_PORT ${POLY_RABBITMQ_PORT:-25672}" ;;
-    nats)     echo "POLY_NATS_PORT ${POLY_NATS_PORT:-14222}" ;;
     push)     echo "POLY_PUSH_PORT ${POLY_PUSH_PORT:-18090}" ;;
     search)   echo "POLY_SEARCH_PORT ${POLY_SEARCH_PORT:-18091}" ;;
   esac
@@ -237,17 +230,13 @@ cmd_svc() {
       local c; c=$(container_of "$cur")
       case "$cur" in
         valkey)    docker exec -it "$c" valkey-cli ;;
-        memcached) note "memcached text protocol: try 'stats', 'get key'; Ctrl+C to leave"; docker exec -it "$c" nc 127.0.0.1 11211 ;;
         redpanda)  note "rpk: 'rpk topic list', 'rpk topic consume <t> -n 5', 'rpk group list'"; docker exec -it "$c" bash ;;
-        rabbitmq)  note "'rabbitmqctl list_queues name messages consumers', UI: $(conn_url rabbitmq | sed 's/.*UI //; s/,.*//')"; docker exec -it "$c" sh ;;
-        nats)      note "monitoring: curl http://127.0.0.1:8222/jsz?streams=true (inside: wget -qO-)"; docker exec -it "$c" sh ;;
       esac ;;
     reset)
       [ -n "$cur" ] || die "no $kind is running"
       case "$cur" in
         valkey)    docker exec "$(container_of valkey)" valkey-cli flushall >/dev/null ;;
-        memcached) docker exec "$(container_of memcached)" sh -c 'echo flush_all | nc -w 1 127.0.0.1 11211' >/dev/null ;;
-        redpanda|rabbitmq|nats)
+        redpanda)
           note "recreating $cur with no data"
           "${COMPOSE[@]}" --profile "$cur" rm -sfv "$cur" >/dev/null 2>&1
           docker volume rm -f "sqlpolygon-$cur-data" >/dev/null
