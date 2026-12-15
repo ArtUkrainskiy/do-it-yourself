@@ -8,7 +8,7 @@ info:
 
     General rules:
     - Request and response bodies are JSON. Unknown fields in requests are ignored.
-    - All timestamps are RFC 3339 in UTC, at least millisecond precision (`2026-11-26T10:00:00.123Z`).
+    - All timestamps are RFC 3339 in UTC: exactly three digits of a second and `Z` (`2026-11-26T10:00:00.123Z`).
     - Dates without time are `YYYY-MM-DD`.
     - Every error has the same format (`Error`) and code:
       `validation` → 422, `not_found` → 404, `conflict` / `in_use` / `has_children` → 409.

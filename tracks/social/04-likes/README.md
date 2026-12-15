@@ -31,7 +31,7 @@ keep building the same service, on the same DB.
    - "hot posts" counts likes **given** in a period, not likes a post has in total. Which index does that
      need?
 3. Go step by step: `./poly check social/04` (or `./poly start social/04` once, then just `./poly check`).
-4. When everything is green — `./poly solve social/04`.
+4. When everything is green — `./poly solve social/04` (stage 1). After stage 2: `./poly solve social/04 --stage 2`.
 
 ## Things the contract is strict about
 
@@ -56,8 +56,8 @@ keep building the same service, on the same DB.
 | 5 | race | everyone at once: parallel likes, double taps, comments |
 | 6 | hot | posts with the most likes given in a period |
 
-The tests create their own users and posts. The tests of labs 01–03 must stay green: every post now has
-three more fields.
+The tests create their own users and posts. The tests of labs 01–03 must stay green (`./poly check --all`): every
+post now has three more fields.
 
 Step 5 runs about 40 hurl files at the same time (`POLY_RACE_JOBS`, 16 by default). A race may pass by
 luck on one run and fail on the next: run it a few times.
@@ -85,6 +85,9 @@ comment it answers: do not check a foreign key from a comment to a comment per b
 ./poly load social/04 --label "after: ..."
 ./poly report --compare <the first run>
 ```
+
+The load measures speed, not answers. After every change that makes it faster, run `./poly check --all`: the tests create
+their own data, so they work on the imported database too (then restore the snapshot before the next load).
 
 One post went viral the day before the import: 9,982 likes in a day. The load opens hot posts with their counters,
 likes them (the viral ones all the time), asks who liked them, reads and writes comments, and asks for "hot" over the

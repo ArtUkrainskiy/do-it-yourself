@@ -12,7 +12,7 @@ collections it lives in is up to you.**
 
 ## What to do
 
-1. Pick a DB and start it: `./poly db up postgres` (or `mysql` / `mongo`).
+1. Pick a DB and start the lab: `./poly start social/01 postgres` (or `mysql` / `mongo`).
 2. Design the schema for the contract. Before you write code, answer for yourself:
    - how do you guarantee username uniqueness **without regard to case**, while still returning it as typed?
    - what happens to uniqueness when a user is deleted **but can be restored**?
@@ -40,6 +40,7 @@ Where to put your code: your own git repo in `solutions/` (see the root README, 
 | 5 | update | partial update, atomic failures | — |
 | 6 | delete | deletion and restore | — |
 | 7 | search | filters, interest subtree, literal `q`, cursor | — |
+| 8 | race | the same username or email registered by 16 people at once | — |
 
 The steps and their tests are in [`lab.yaml`](lab.yaml).
 
@@ -59,8 +60,8 @@ The steps and their tests are in [`lab.yaml`](lab.yaml).
 
 | Stage | What is checked | Status |
 |---|---|---|
-| 1 — Correctness | the contract, validation, uniqueness, deletion and restore, tree, search, pagination (~135 requests, 7 steps) | ready: `./poly check` |
-| 2 — Volume and concurrency | 1M users with skew (half of them in 3 countries, "popular" interests), bulk import from the legacy system, parallel registration races, load in steps with a report (no thresholds) | planned |
+| 1 — Correctness | the contract, validation, uniqueness, deletion and restore, tree, search, pagination, parallel registrations (~300 requests, 8 steps) | ready: `./poly check` |
+| 2 — Volume and concurrency | 1M users with skew (half of them in 3 countries, "popular" interests), bulk import from the legacy system, load in steps with a report (no thresholds) | planned |
 
 ## Useful commands
 

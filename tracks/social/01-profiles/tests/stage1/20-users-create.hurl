@@ -37,8 +37,8 @@ jsonpath "$.interests[2].slug" == "street-photo"
 jsonpath "$.interests[2].name" == "Street photography"
 jsonpath "$.password" not exists
 jsonpath "$.password_hash" not exists
-jsonpath "$.created_at" matches /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3,}(Z|\+00:00)$/
-jsonpath "$.updated_at" matches /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3,}(Z|\+00:00)$/
+jsonpath "$.created_at" matches /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
+jsonpath "$.updated_at" matches /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 jsonpath "$.updated_at" exists
 
 # lookup is case-insensitive, the display form is preserved
@@ -81,6 +81,14 @@ HTTP 409
 jsonpath "$.error.code" == "conflict"
 jsonpath "$.error.fields.username" exists
 jsonpath "$.error.fields.email" not exists
+
+# an invalid request is a 422 even if the username is taken
+POST {{host}}/users
+{ "username": "alice_{{run}}", "email": "w1_{{run}}@example.com", "password": "short", "display_name": "V" }
+HTTP 422
+[Asserts]
+jsonpath "$.error.code" == "validation"
+jsonpath "$.error.fields.password" exists
 
 # email differs only in case
 POST {{host}}/users
@@ -196,6 +204,17 @@ POST {{host}}/users
 HTTP 422
 [Asserts]
 jsonpath "$.error.fields.interests" exists
+
+# the length of a password is in characters: 72 Cyrillic letters are 144 bytes, and still valid
+POST {{host}}/users
+{ "username": "v14_{{run}}", "email": "v14_{{run}}@example.com", "password": "жжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжж", "display_name": "V" }
+HTTP 201
+
+POST {{host}}/users
+{ "username": "v15_{{run}}", "email": "v15_{{run}}@example.com", "password": "жжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжжж", "display_name": "V" }
+HTTP 422
+[Asserts]
+jsonpath "$.error.fields.password" exists
 
 # none of the rejected registrations was half-created
 GET {{host}}/users/v10_{{run}}

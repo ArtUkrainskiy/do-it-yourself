@@ -132,6 +132,20 @@ HTTP 201
 [Asserts]
 jsonpath "$.created_at" == "2019-05-01T10:30:00.000Z"
 
+# digits after milliseconds are cut off, not rounded into the next day
+POST {{host}}/users/p{{run}}_ann/posts
+{ "media": [{"kind": "photo", "url": "https://cdn.example.com/p.jpg", "width": 1080, "height": 1080}], "created_at": "2019-05-01T23:59:59.9996Z" }
+HTTP 201
+[Asserts]
+jsonpath "$.created_at" == "2019-05-01T23:59:59.999Z"
+
+# the earliest moment allowed
+POST {{host}}/users/p{{run}}_ann/posts
+{ "media": [{"kind": "photo", "url": "https://cdn.example.com/p.jpg", "width": 1080, "height": 1080}], "created_at": "2010-01-01T00:00:00Z" }
+HTTP 201
+[Asserts]
+jsonpath "$.created_at" == "2010-01-01T00:00:00.000Z"
+
 POST {{host}}/users/p{{run}}_ann/posts
 { "media": [{"kind": "photo", "url": "https://cdn.example.com/p.jpg", "width": 1080, "height": 1080}], "created_at": "2099-01-01T00:00:00.000Z" }
 HTTP 422

@@ -110,8 +110,9 @@ AND (NOT u.is_private
 
 ## 7. Counters: the same for everyone
 
-Hashtag counters count public authors only, whoever asks. A counter that depends on the viewer cannot be
-cached and leaks information: "the tag has 5 posts, I see 3" tells you someone private uses it.
+Hashtag counters count public authors only, whoever asks. A counter that depends on the viewer cannot be cached or stored
+once for all. One that counts private posts leaks: "the tag has 5 posts, I see 3" tells you someone private uses it. A small
+gap of this kind remains: posts of people who blocked you are counted and not shown.
 
 Followers count: `count(*)` over the index is fine at stage 1. A stored counter is the usual answer at
 scale, and then every event that changes it must update it: follow, unfollow, approve, the target removing a
@@ -165,6 +166,23 @@ GROUP BY c.id, c.username ORDER BY mutual DESC, lower(c.username) LIMIT 10
 - Header and path usernames are case-insensitive, like in lab 01.
 - `DELETE /users/{u}/followers/{f}` has two legitimate callers (`u` removes a follower, `f` unfollows) and
   everyone else gets 403 — check the viewer is one of the two before touching the row.
+
+---
+
+## Interview questions
+
+1. How would you store follows for a network with accounts of 100M followers? Which indexes, which shard key?
+2. One table for follows and requests, or two? What breaks with each?
+3. How do you make "follow" idempotent and safe against double taps without a race?
+4. Followers count: compute or store? List every event that must update a stored counter.
+5. How do you filter a feed by "visible to me" when visibility depends on private accounts, follows and
+   blocks in both directions? What does it cost per post, and how do you make it cheaper?
+6. Why 404 for a user who blocked you, but 403 for a private account?
+7. Friends-of-friends suggestions: write the query. Why is it slow at scale, and what do real products do instead?
+8. An account with 100,000 pending requests goes public. What does your implementation do, and how long does
+   it hold locks?
+9. "Followers you know" with a cursor: which side of the intersection do you start from, and when does that
+   choice flip?
 
 # Stage 2: 1.2 million follows
 
@@ -278,9 +296,10 @@ the middle of the join, grouped into 13,620 candidates, for 10 answers. The midd
 > finish); in batches it needs a record of its progress and a rule for readers in between.
 
 Going public approves every pending request at the moment of the change. For 3,735 requests in PostgreSQL that is
-one `UPDATE` of 3,735 rows (158 ms: every row is a new version in three indexes) plus the hashtag counters of the
-account's 1,120 posts (the lab 02 trigger, 104 ms) — and the request holds the user's row and every changed row until
-it commits. 100,000 requests would be tens of seconds of that. Going private, deleting, restoring touch every post of
+one `UPDATE` of 3,735 rows (every row is a new version in three indexes, and the trigger moves 3,735 counters) plus the
+hashtag counters of the account's 1,120 posts. On a warm cache it is about half a second. Right after a restart it is 1.7–1.9 s:
+the requests of one account are spread over the whole table, and 10,000 pages have to come from the disk first. All that
+time the request holds the user's row and every changed row. 100,000 requests would be tens of seconds of that. Going private, deleting, restoring touch every post of
 the author (`author_private`, `author_active` are copied into posts in MongoDB) and every follower's counter.
 
 In MongoDB the stage 1 design did not survive it. Going private for an account with 2,815 posts is one transaction
@@ -307,7 +326,8 @@ just queued on the row locks: no request waited 30 s there. The whole race took 
 
 ## S6. Left for you
 
-- Scale m or l: the most followed account has ~10× and ~40× more followers. Which of the numbers above grow with it?
+- Scale m or l: 10 and 40 times the users, and the most followed accounts grow almost as much. Which of the numbers above
+  grow with them?
 - Approvals in the background with a state the API can show ("approving…") — the contract would have to allow it.
 - Suggestions computed ahead of time and refreshed on follow; how stale may they be?
 - The hot counter row of a celebrity: lab 04.
@@ -327,23 +347,6 @@ just queued on the row locks: no request waited 30 s there. The whole race took 
    change the design?
 7. Why did one MongoDB transaction over 5,000 documents hang the whole server, and what are the rules for big writes
    in MongoDB?
-
----
-
-## Interview questions
-
-1. How would you store follows for a network with accounts of 100M followers? Which indexes, which shard key?
-2. One table for follows and requests, or two? What breaks with each?
-3. How do you make "follow" idempotent and safe against double taps without a race?
-4. Followers count: compute or store? List every event that must update a stored counter.
-5. How do you filter a feed by "visible to me" when visibility depends on private accounts, follows and
-   blocks in both directions? What does it cost per post, and how do you make it cheaper?
-6. Why 404 for a user who blocked you, but 403 for a private account?
-7. Friends-of-friends suggestions: write the query. Why is it slow at scale, and what do real products do instead?
-8. An account with 100,000 pending requests goes public. What does your implementation do, and how long does
-   it hold locks?
-9. "Followers you know" with a cursor: which side of the intersection do you start from, and when does that
-   choice flip?
 
 ---
 

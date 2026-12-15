@@ -14,7 +14,7 @@ The test registers `Alice_x`, then `alice_x` → 409. Then it expects `GET /user
 and return `Alice_x`.
 
 **The wrong way:** `SELECT ... WHERE lower(username)=...` before an `INSERT`, without a constraint in the DB.
-Two parallel registrations both pass the check (stage 2 will check exactly this).
+Two parallel registrations both pass the check (the last step of the lab, `race`, does exactly this).
 **Uniqueness can only be guaranteed by the DB itself**; the check in code is only for a nice error message.
 
 - **Postgres.** Options: a unique index on `lower(username)`; a `citext` column; a nondeterministic
@@ -41,7 +41,7 @@ to active rows only**.
   NULLs do not conflict with each other. Variants: a functional index on the same expression (8.0.13+).
 - **Mongo:** a partial index with `partialFilterExpression`. ✔ `$exists: false` and `$ne` are rejected in the
   filter, but `{deleted_at: null}` (equality with null) is accepted in 8.0 and works: documents without the
-  field or with `null` are in the index, deleted ones are not. Older versions needed an explicit `active: true` flag.
+  field or with `null` are in the index, deleted ones are not.
 
 The restore test checks the reverse: while the account was deleted, the username was taken → 409, **and nothing
 was changed**. The tests want **every** taken field in `fields`, and a unique-violation error names only the
@@ -52,8 +52,10 @@ races, and its error must map to the right field.
 
 `DELETE /interests/{slug}` → 409 even when the only user has been deleted (it can still be restored).
 
-- **Postgres / MySQL:** ✔ a foreign key with `ON DELETE RESTRICT` does this for free, because the soft-deleted row is still
-  in the table. Catch the FK error and turn it into 409 `in_use`. Or check before deleting, but then
+- **Postgres / MySQL:** ✔ a foreign key with `ON DELETE RESTRICT` does this, because the soft-deleted row is still
+  in the table — for longer than the contract asks: after 30 days the user cannot be restored, and the interest must be
+  deletable again. Something has to remove the links of expired users: a daily job, or a delete of those links just before
+  the interest is deleted. The tests cannot wait 30 days, so they do not see this. Catch the FK error and turn it into 409 `in_use`. Or check before deleting, but then
   remember the race.
 - **Mongo:** there are no foreign keys. You have to check `users.countDocuments({interests: slug}, {limit: 1})`
   yourself, and **between the check and the delete someone can register with that interest**. Either accept
@@ -156,7 +158,9 @@ validation of all references before writing to a single document).
 - `PUT` is a full replace: a field missing from the body is reset (`phone_code` → null).
 - Changing only the case of your own username (`dora` → `Dora`) is not a conflict with yourself.
 - The password is not returned anywhere; storing it — slow hash only (bcrypt / scrypt / argon2).
-  bcrypt truncates input to **72 bytes** (not characters!): 72 Cyrillic characters is 144 bytes.
+  bcrypt takes **72 bytes** (not characters!), and 72 Cyrillic characters is 144 bytes. Some libraries cut the rest off
+  silently, others raise an error — a 500 if you do not expect it. Hash the password with SHA-256 first (base64, not raw
+  bytes), or use argon2.
 - 13 years "as of today in UTC": the contract settles February 29 (born 29 Feb → 13 on 1 March in a common year);
   the user's own time zone is still an edge case worth raising in a review.
 

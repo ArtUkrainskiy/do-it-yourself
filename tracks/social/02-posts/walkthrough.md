@@ -215,6 +215,25 @@ GROUP BY t2.tag ORDER BY posts DESC, t2.tag LIMIT 10
 
 ---
 
+## Interview questions
+
+1. You need "posts that have all of the tags A, B, C". Give three ways to write it with a link table and say
+   which one depends on deduplicating the input.
+2. Why does `(tag, post_id)` as the only index make the feed of a popular hashtag slow, and what do you change?
+3. A user with 100,000 posts is deleted. You keep a denormalised `post_count` per hashtag. What must happen,
+   in which transaction, and what are the alternatives?
+4. `WHERE text ILIKE '%coffee%'` on 10 million rows. What can make it fast in PG, MySQL, Mongo — and what can't?
+5. Keyset pagination by `(created_at, id)`: why is `created_at` alone not enough, and what goes wrong
+   if the cursor has less precision than the column?
+6. How do you return weeks with zero posts from a `GROUP BY` query?
+7. Find the longest run of consecutive days with posts in SQL. Explain why `day - row_number()` works.
+8. `LATERAL` vs `ROW_NUMBER() OVER (PARTITION BY …)` for top-N per group: when is each better? Why might
+   `LATERAL` not help in MySQL, and how do you check?
+9. In MySQL, why can `UNIQUE (tag)` reject `cafe` after `café` was inserted? How do you fix it without
+   losing case-insensitive search elsewhere?
+10. `created_at::date` gave different answers in staging and production. What happened?
+11. "Related hashtags": write the query. What does it cost for a viral tag, and what would you precompute?
+
 # Stage 2: 420,000 posts
 
 Stage 1 asked "is it right?". Stage 2 asks "does it stay right and fast when the history is there?" Nothing new in the contract except the
@@ -254,14 +273,16 @@ counting on read, walking the wrong index, and an optimizer that guessed wrong.
 > every event that changes it, and the hot row it creates.
 
 Autocomplete, the digest and `GET /hashtags/{tag}` count public posts per tag on every request. With `prefix=t` that is 73,000 links
-joined to posts and authors: 187 ms in PostgreSQL, 3.5 s on average in MongoDB under load. It grows with the history, not with the
+joined to posts and authors: 187 ms in PostgreSQL for one request on an idle machine; in MongoDB 3.5 s on average under load (the two
+are not comparable). It grows with the history, not with the
 answer (ten tags).
 
 **Counters.** `hashtag_counts(tag, public_posts)`: autocomplete becomes a prefix range over ~17,000 tags — 1.1 ms. The hard part is
 not the table but the list of everything that changes a count, each in **the same transaction** as the change:
 
 - a post is created, edited (its tags change), deleted;
-- an author is deleted, restored, made private, made public — all of their tags move at once (a star: 4,000 posts).
+- an author is deleted or restored — all of their tags move at once (a star: 4,000 posts). From lab 03 on, also an author
+  who goes private or public: the references below already handle it.
 
 Miss one and the counts drift for good; nothing in stage 1 shows it. Check them: recount with a query and compare (the references do
 it after the tests: 0 mismatches).
@@ -312,26 +333,31 @@ tag and sort (fast for a rare one: 43 links). A tag with ~2,000 posts is bad for
 
 The fix is an index whose order **is** the answer: `(tag, created_at DESC, post_id DESC)`, with `created_at` copied into the link
 table (a post's time never changes, so the copy never goes stale): 3.6 ms for the same tag — 21 index entries, then 21 posts.
-The MySQL reference had this index since stage 1, and still read 415,000 rows — see S4.
+The MySQL reference had this index since stage 1, and still read 415,000 rows (with the privacy condition of lab 03) — see S4.
 
 - **AND of tags** (`tags=a,b`): walk the **rarest** tag's range and check the others with `EXISTS` (the counters say which is rarest).
 - **OR of tags** (`tags_mode=any`): one index cannot return two ranges in one order. In SQL, one ordered walk per tag, each to
-  `limit+1`, then `UNION` and cut again — two popular tags: 7 ms; under load such queries took 95–195 ms on average before. MongoDB does it by itself: `tags: {$in:
+  `limit+1`, then `UNION` and cut again — two popular tags: 7 ms on an idle machine. MongoDB does it by itself: `tags: {$in:
   [a, b]}` sorted by time is a `SORT_MERGE` of two index scans, 22 keys read.
 
 ## S4. The optimizer needs statistics (MySQL)
 
 > **Lesson.** A good index does not help if the optimizer expects the wrong number of rows. Give it statistics on skewed columns.
 
-MySQL estimated that `deleted_at IS NULL AND NOT is_private` keeps **521 of 52,114** users (1%); in fact it keeps 49,061 (98%). With
-1% it started the join from users — and read every post of every author: 415,001 rows for the feed of `music`, 3.1 s. Without a
-histogram MySQL guesses the selectivity of a condition on an unindexed column. After
+Without a histogram MySQL guesses how many rows a condition on an unindexed column keeps: 10%. In this lab the feed has one such
+condition, `deleted_at IS NULL`, which really keeps 98% of the users. The guess is wrong, and the plan survives it: MySQL 8.4 still
+walks `post_tags (tag, created_at, post_id)` and reads 21 rows.
+
+One more condition breaks it. Lab 03 adds `AND NOT is_private`: two guesses multiply to 1%, about 500 users of 50,000. Now starting from
+the users looks cheap, and MySQL reads every post of every author: 415,001 rows for the feed of `music`, 2.9 s. The references had this
+column already when the lab 02 numbers were taken, so their stage 1 MySQL is slower here than yours may be. The fix:
 
 ```sql
-ANALYZE TABLE users UPDATE HISTOGRAM ON is_private, deleted_at WITH 16 BUCKETS;
+ANALYZE TABLE users UPDATE HISTOGRAM ON deleted_at WITH 16 BUCKETS;               -- this lab
+ANALYZE TABLE users UPDATE HISTOGRAM ON is_private, deleted_at WITH 16 BUCKETS;   -- from lab 03 on
 ```
 
-the same query starts from `post_tags (tag, created_at, post_id)`: 2 ms. By default (`MANUAL UPDATE`) histograms are not refreshed: after an import
+With the histogram the estimate is 98%, and the same query starts from `post_tags`: 2 ms. By default (`MANUAL UPDATE`) histograms are not refreshed: after an import
 and after big changes, refresh them (the reference does it in `POST /import/finish`) — or create them with
 `UPDATE HISTOGRAM ... AUTO UPDATE` (8.4), and InnoDB's automatic statistics recalculation refreshes them too. PostgreSQL keeps such statistics by itself
 (autovacuum's `ANALYZE`); run `ANALYZE` after a bulk load anyway — autovacuum gets there later.
@@ -401,27 +427,6 @@ limit on the number of connections the service opens.
 
 ---
 
-## Interview questions
-
-1. You need "posts that have all of the tags A, B, C". Give three ways to write it with a link table and say
-   which one depends on deduplicating the input.
-2. Why does `(tag, post_id)` as the only index make the feed of a popular hashtag slow, and what do you change?
-3. A user with 100,000 posts is deleted. You keep a denormalised `post_count` per hashtag. What must happen,
-   in which transaction, and what are the alternatives?
-4. `WHERE text ILIKE '%coffee%'` on 10 million rows. What can make it fast in PG, MySQL, Mongo — and what can't?
-5. Keyset pagination by `(created_at, id)`: why is `created_at` alone not enough, and what goes wrong
-   if the cursor has less precision than the column?
-6. How do you return weeks with zero posts from a `GROUP BY` query?
-7. Find the longest run of consecutive days with posts in SQL. Explain why `day - row_number()` works.
-8. `LATERAL` vs `ROW_NUMBER() OVER (PARTITION BY …)` for top-N per group: when is each better? Why might
-   `LATERAL` not help in MySQL, and how do you check?
-9. In MySQL, why can `UNIQUE (tag)` reject `cafe` after `café` was inserted? How do you fix it without
-   losing case-insensitive search elsewhere?
-10. `created_at::date` gave different answers in staging and production. What happened?
-11. "Related hashtags": write the query. What does it cost for a viral tag, and what would you precompute?
-
----
-
 ## Appendix: the stage 2 numbers
 
 **How the numbers below were taken.** Stage 1 against stage 2 versions of the author's reference implementations (they are not in the repository, to avoid spoilers), each from the same
@@ -446,7 +451,7 @@ By action, p99 at 40 rps, stage 1 → stage 2:
 | search | 7450 → 140 ms | timeout → 3253 ms | 5174 → 5203 ms |
 
 MySQL's stage 1 latencies are mostly of failed requests (97.6% errors at 40 rps, most of them fast) — compare its errors,
-not its milliseconds.
+not its milliseconds. Part of them comes from the `is_private` condition of lab 03, which the references already had (S4).
 
 These runs were made before the polygon's MySQL got `temptable_max_ram = 128M` and `MALLOC_ARENA_MAX=2` (lab 04), so your
 MySQL is set up slightly differently.

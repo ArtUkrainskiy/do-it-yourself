@@ -91,6 +91,18 @@ HTTP 201
 [Captures]
 old: jsonpath "$.id"
 
+# wait until it has arrived: before that the count is right for the wrong reason
+GET {{host}}/feed
+X-Viewer: nc{{run}}_v
+[Options]
+retry: 25
+retry-interval: 200
+[Query]
+limit: 50
+HTTP 200
+[Asserts]
+jsonpath "$.items[*].id" contains "{{old}}"
+
 GET {{host}}/feed/new-count
 X-Viewer: nc{{run}}_v
 [Options]

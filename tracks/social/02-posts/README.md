@@ -27,7 +27,7 @@ index or a query technique that is worth knowing for an interview.
    - which indexes does each feed need, and in what **column order**?
    - what is a "day" and a "week" in the statistics, if the server and the DB run in different time zones?
 3. Go step by step: `./poly check social/02` (or `./poly start social/02` once, then just `./poly check`).
-4. When everything is green — `./poly solve social/02`.
+4. When everything is green — `./poly solve social/02` (stage 1). After stage 2: `./poly solve social/02 --stage 2`.
 
 ## Things the contract is strict about
 
@@ -81,6 +81,9 @@ may come twice, answer `{"accepted": N}` with N = all lines of the batch. How to
 ./poly load social/02 --label "after: tag feed index"
 ./poly report --compare <the first run>        # runs are in .poly/runs/02-posts/
 ```
+
+The load measures speed, not answers. After every change that makes it faster, run `./poly check --all`: the tests create
+their own data, so they work on the imported database too (then restore the snapshot before the next load).
 
 The report: latency by step and by action, `drop` (requests k6 could not even start — all its virtual users were
 waiting for you), the most expensive statements in your DB, statements per HTTP request, CPU of the containers.

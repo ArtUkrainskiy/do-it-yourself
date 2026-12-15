@@ -79,6 +79,7 @@ Mocks of external systems (labs that need them):
 Working on a lab (the lab is remembered by `poly start`):
   poly check [lab] [-v] [--no-commit] run the lab's steps in order, stop at the first red one,
                                       offer to commit when a new step turns green
+  poly check [lab] --all              this lab and every lab before it (they share one service)
   poly watch [lab]                    keep checking: re-run on service restart or code change
                                       ([r] re-run, [c] commit, [q] quit)
 
@@ -87,9 +88,9 @@ Labs:
   poly seed <lab>                     load the reference data through YOUR API
   poly test <lab> [--stage N] [--no-seed] [-v]
                                       run the contract tests (Hurl) against your app
-  poly solve <lab>                    show the walkthrough (read it LAST)
+  poly solve <lab> [--stage 2]        show the walkthrough of stage 1 or 2 (read it LAST)
 
-Stage 2 (volume and load, see docs/stage2.md):
+Stage 2 (volume and load, see the lab's README):
   poly data <lab> [--scale s|m|l] [--seed N] [--force]
                                       generate the history of the lab's theme (cached in .poly/data)
   poly import <lab> [--scale s|m|l] [--seed N] [--jobs N]
@@ -901,9 +902,26 @@ cmd_test() {
 }
 
 cmd_solve() {
-  local lab; lab=$(resolve_lab "${1:-}") || exit 1
-  [ -f "$lab/walkthrough.md" ] || die "this lab has no walkthrough yet"
-  cat "$lab/walkthrough.md"
+  local id="" stage=1
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --stage) stage="${2:-}"; shift 2 || die "--stage: 1 or 2" ;;
+      -*)      die "usage: poly solve <lab> [--stage 2]" ;;
+      *)       id="$1"; shift ;;
+    esac
+  done
+  [[ "$stage" =~ ^[12]$ ]] || die "--stage: 1 or 2"
+  local lab; lab=$(resolve_lab "$id") || exit 1
+  local f="$lab/walkthrough.md" lab_id="${lab#"$ROOT/tracks/"}" has2=0
+  [ -f "$f" ] || die "this lab has no walkthrough yet"
+  grep -q '^# Stage 2' "$f" && has2=1          # everything from this heading on is stage 2
+  if [ "$stage" = 2 ]; then
+    [ $has2 -eq 1 ] || die "$lab_id has no stage 2 walkthrough yet"
+    sed -n '/^# Stage 2/,$p' "$f"
+  else
+    sed '/^# Stage 2/,$d' "$f"
+    [ $has2 -eq 0 ] || note "stage 2 (after you have measured your own service): ./poly solve $lab_id --stage 2"
+  fi
 }
 
 # every test file belongs to exactly one step, every seed file is in seed.json
@@ -1100,18 +1118,30 @@ do_commit() {
 
 # poly check [lab] [-v] [--no-commit]
 cmd_check() {
-  local id="" verbose=0 commit=ask
+  local id="" verbose=0 commit=ask all=0 pass=()
   while [ $# -gt 0 ]; do
     case "$1" in
-      -v)          verbose=1 ;;
-      --no-commit) commit=no ;;
-      --yes|-y)    commit=yes ;;
-      -*)          die "usage: poly check [lab] [-v] [--no-commit] [--yes]" ;;
+      -v)          verbose=1; pass+=("$1") ;;
+      --no-commit) commit=no; pass+=("$1") ;;
+      --yes|-y)    commit=yes; pass+=("$1") ;;
+      --all)       all=1 ;;
+      -*)          die "usage: poly check [lab] [--all] [-v] [--no-commit] [--yes]" ;;
       *)           id="$1" ;;
     esac
     shift
   done
   local lab; lab=$(current_lab "$id") || exit 1
+  if [ $all -eq 1 ]; then      # the labs share one service: every lab of the theme up to this one
+    local l
+    for l in "$(dirname "$lab")"/[0-9][0-9]-*/; do
+      l="${l%/}"
+      cmd_check "${l#"$ROOT/tracks/"}" "${pass[@]}" || return 1
+      echo
+      [ "$l" != "$lab" ] || break
+    done
+    ok "every lab up to ${lab#"$ROOT/tracks/"} is green"
+    return 0
+  fi
   local lab_id="${lab#"$ROOT/tracks/"}" title n i
   load_steps "$lab"; n=${#S_ID[@]}
   title=$(sed -n 's/^title: *//p' "$lab/lab.yaml" | head -1)
@@ -1188,6 +1218,7 @@ $(grep -v '✗' "$tmp/seed" | grep -v '^seed: ' | head -5)"; }
 
   [ $status -eq 0 ] || return 1
   ok "all $n steps are green: stage 1 of $lab_id is done. Walkthrough: ./poly solve $lab_id"
+  [ ! -f "$lab/load/stage2.js" ] || note "then stage 2, volume and load: ${lab#"$ROOT/"}/README.md"
 }
 
 # poly watch [lab] — re-run check when the service restarts or the code changes

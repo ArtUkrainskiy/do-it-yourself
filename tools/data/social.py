@@ -10,7 +10,7 @@ Writes <out>/{users,posts,follows,blocks,likes,comments}.ndjson.gz and <out>/man
 adding an entity does not change the files of the others. Stdlib only."""
 import argparse, array, bisect, hashlib, io, gzip, json, math, os, random, sys, time, uuid
 
-VERSION = 4                           # 4: + likes, comments (3: + follows, blocks; the older files keep their bytes)
+VERSION = 5                           # 5: the password hash is 60 characters, like a real one; 4: + likes, comments (3: + follows, blocks; the older files keep their bytes)
 SCALES = {"s": 50_000, "m": 500_000, "l": 2_000_000}      # users; everything else follows from them
 # Authors by how much they post over their life in the service: (tier, share of users, posts from, posts to).
 # Inside a tier the count is log-uniform: more authors near the lower end. ~10 posts per user on average:
@@ -44,7 +44,7 @@ LIKE_DELAY = (3.0, 1.6)               # hours: median, sigma of ln
 COMMENTS = (0.06, 0.9, 3000)          # comments per like, sigma, the cap per post
 REPLY = 0.35                          # a comment answers an earlier one
 COMMENT_DELETED = 0.03
-PASSWORD_HASH = "$2b$12$importedimportedimporteOq6eXgJ3sN7mGv2yQpLk8z1cWbHd4uF2"
+PASSWORD_HASH = "$2b$12$importedimportedimporteOq6eXgJ3sN7mGv2yQpLk8z1cWbHd4u"
 
 FIRST = """anna maria olga elena irina natalia tatiana svetlana yulia ekaterina daria sofia alice emma olivia ava mia
 isabella sophia charlotte amelia harper evelyn abigail emily ella elizabeth camila luna sofia avery mila aria scarlett
@@ -316,8 +316,9 @@ def gen_graph(rng, users, out):
 def gen_activity(rng, users, graph, blocked, out):
     """likes.ndjson.gz and comments.ndjson.gz, grouped by post in the order of posts.ndjson.gz (read back: the
     posts are not kept in memory). Every like and comment is possible at its moment: both users exist, they do not
-    block each other, a private author's posts are liked and commented by their followers only, a reply answers a
-    comment that is not gone. Likes of users deleted later stay: they stop counting, and count again on restore."""
+    block each other, a reply answers a comment that is not gone. One thing is NOT matched with the time: a private
+    author's posts are liked and commented by the followers of today, also before they followed (as if the account
+    had been public then). Likes of users deleted later stay: they stop counting, and count again on restore."""
     n = len(users)
     start, fol = graph
     index = {u[0]: i for i, u in enumerate(users)}

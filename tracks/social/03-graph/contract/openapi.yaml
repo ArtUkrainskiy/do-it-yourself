@@ -57,7 +57,9 @@ info:
 
     `unauthorized` → 401, `forbidden` → 403 (acting on someone else's data), `private` → 403 (closed content),
     `not_found` → 404, `blocked` → 409 (V tries to follow someone V has blocked), `validation` → 422.
-    Checks go in this order: viewer (401), path users exist and are not hidden (404), rights (403), the rest.
+    Checks go in this order: viewer (401), path users exist and are not hidden (404), rights (403), the rest. So
+    the owner-only endpoints (follow requests, blocks) of a user hidden from the viewer are a 404, not a 403. One
+    exception: blocking and unblocking work on a user who has blocked you.
 
     ## Lists
 
@@ -268,6 +270,7 @@ paths:
     delete:
       tags: [blocks]
       summary: Unblock (viewer = username, else 403). Not blocked → 404. Follows are not restored.
+      description: You can unblock a user who has blocked you.
       responses:
         "204": { description: Unblocked }
         "401": { $ref: "#/components/responses/Error" }

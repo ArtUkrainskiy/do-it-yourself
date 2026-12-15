@@ -27,7 +27,7 @@ and 02 and changes a few of their rules: keep building the same service, on the 
      follower is deleted, restored, or blocks the account?
    - friends of friends: two hops in a table, in documents, in a graph? How big can the middle get?
 3. Go step by step: `./poly check social/03` (or `./poly start social/03` once, then just `./poly check`).
-4. When everything is green — `./poly solve social/03`.
+4. When everything is green — `./poly solve social/03` (stage 1). After stage 2: `./poly solve social/03 --stage 2`.
 
 ## Things the contract is strict about
 
@@ -55,13 +55,13 @@ and 02 and changes a few of their rules: keep building the same service, on the 
 | 7 | known | the full list of followers you know, with a cursor |
 
 The tests create their own users and posts. The lab 01 and lab 02 tests must stay green: run
-`./poly check social/01` and `./poly check social/02` after step 5.
+`./poly check --all` after step 5.
 
 ## Stages
 
 | Stage | What is checked | Status |
 |---|---|---|
-| 1 — Correctness | the contract (~320 requests, 7 steps) | ready: `./poly check` |
+| 1 — Correctness | the contract (~330 requests, 7 steps) | ready: `./poly check` |
 | 2 — Volume | 1.2 million follows with a celebrity skew: import, load in steps, the report; walkthrough with measurements on three DBs | ready: `./poly load` |
 
 ## Stage 2: volume
@@ -81,6 +81,9 @@ users is already stored is skipped (and counted as accepted). Pending requests c
 ./poly load social/03 --label "after: ..."
 ./poly report --compare <the first run>
 ```
+
+The load measures speed, not answers. After every change that makes it faster, run `./poly check --all`: the tests create
+their own data, so they work on the imported database too (then restore the snapshot before the next load).
 
 The graph has the shape of a real one: an account with 11,125 followers (private, 3,735 requests waiting), people
 who follow 1,600 accounts, communities. The load opens profiles, scrolls follower lists, asks "who of my followees

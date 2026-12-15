@@ -4,7 +4,7 @@ info:
   version: 1.0.0
   description: |
     Stage 2 of every lab starts from years of history: the old app's data moves into your service through these
-    endpoints. `./poly import` sends it (see docs/stage2.md); you decide how to store it fast.
+    endpoints. `./poly import` sends it ; you decide how to store it fast.
 
     **Every lab's contract still applies to imported data**: an imported post is a post like any other — it is in
     the feeds, the counters, the search index (lab 08). Exceptions are listed per entity below (an imported like
@@ -141,8 +141,9 @@ components:
     ImportLike:
       description: |
         Lab 04. `user_id` liked `post_id` at `created_at` (`liked_at` in the API). The lines come grouped by post,
-        oldest first. The like was possible at that moment: both users existed, no block between them, a private
-        author's post was liked by a follower. A user deleted later keeps their likes (lab 04 rules: they do not
+        oldest first. Both users existed at that moment and there is no block between them. A private author's post
+        is liked by someone who follows them now, but the like may be older than the follow (the account may have been
+        public then): do not check likes against `followed_at`. A user deleted later keeps their likes (lab 04 rules: they do not
         count while the user is deleted).
       type: object
       required: [post_id, user_id, created_at]

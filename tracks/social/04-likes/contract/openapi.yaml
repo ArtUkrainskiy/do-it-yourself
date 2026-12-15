@@ -158,7 +158,9 @@ paths:
     get:
       tags: [comments]
       summary: The replies of a thread, oldest first. `id` is a top-level comment (a placeholder too).
-      description: Not a top-level comment, a hidden one, or a post the viewer may not see → 404.
+      description: |
+        404: not a top-level comment; a gone one (for the viewer, that includes comments by users hidden from them)
+        with no replies left, which is not listed either; a post the viewer may not see.
       responses:
         "200": { $ref: "#/components/responses/CommentPage" }
         "404": { $ref: "#/components/responses/Error" }
@@ -277,7 +279,7 @@ components:
         text: { type: [string, "null"] }
         reply_to:
           type: [object, "null"]
-          description: for a reply — the author of the comment it answers (null if that comment is gone)
+          description: for a reply — the author of the comment it answers (null if that user is deleted)
           required: [username]
           properties:
             username: { type: string }

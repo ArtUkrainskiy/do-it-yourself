@@ -8,6 +8,8 @@ HTTP 201
 POST {{host}}/users
 { "username": "g{{run}}_b", "email": "g{{run}}_b@example.com", "password": "12345678", "display_name": "_B" }
 HTTP 201
+[Captures]
+b_id: jsonpath "$.id"
 
 POST {{host}}/users
 { "username": "g{{run}}_c", "email": "g{{run}}_c@example.com", "password": "12345678", "display_name": "_C" }
@@ -225,3 +227,31 @@ HTTP 200
 jsonpath "$.followers_count" == 0
 jsonpath "$.following_count" == 1
 
+# ── the other side: the followed account is deleted, and comes back ──
+DELETE {{host}}/users/g{{run}}_b
+HTTP 200
+
+GET {{host}}/users/g{{run}}_e
+HTTP 200
+[Asserts]
+jsonpath "$.followers_count" == 0
+jsonpath "$.following_count" == 0
+
+GET {{host}}/users/g{{run}}_e/following
+HTTP 200
+[Asserts]
+jsonpath "$.items" count == 0
+
+POST {{host}}/users/deleted/{{b_id}}/restore
+HTTP 200
+
+GET {{host}}/users/g{{run}}_e
+HTTP 200
+[Asserts]
+jsonpath "$.following_count" == 1
+
+GET {{host}}/users/g{{run}}_e/following
+HTTP 200
+[Asserts]
+jsonpath "$.items" count == 1
+jsonpath "$.items[0].username" == "g{{run}}_b"

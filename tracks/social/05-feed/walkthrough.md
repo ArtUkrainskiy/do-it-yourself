@@ -24,10 +24,13 @@ LIMIT 21;
   Indexes `(author_id, created_at DESC, id DESC)` and `follows (follower_id, status, target_id)` make each
   piece cheap, but the work still grows with the number of follows.
 - A better plan for the same SQL: for each followed author take only their newest 21 posts (`LATERAL … LIMIT
-  21` over the author index), then merge. It reads at most 21 × follows rows instead of all of them. Mongo has
-  no such join: read the followees' ids first, then `{author_id: {$in: ids}}` sorted by the
+  21` over the author index), then merge. In PostgreSQL it reads at most 21 × follows rows instead of all
+  of them. MySQL 8.4 ✔ reads every post of the author in the window before it cuts to 21 (lab 02 §9): there, send one query per
+  author, or a `UNION ALL` of them. Mongo has no such join: read the followees' ids first, then `{author_id: {$in: ids}}` sorted by the
   `(author_id, created_at, _id)` index — the plan is `SORT_MERGE` over one index range per author, and it
-  reads only the documents it returns (21 of 43 in the test data) ✔.
+  reads only the documents it returns (21 of 43 in the test data) ✔. That holds for up to 200 authors: ✔ with 201 the plan
+  becomes a blocking `SORT` over all of their posts (`internalQueryMaxScansToExplode`). For someone who follows 2,000, split the
+  ids into groups of 200 and merge the results.
 - `requested` vs `following`: a request only exists for a private account, whose posts are hidden anyway
   (lab 03). Forgetting `status = 'following'` changes nothing visible here, but it does in lab 03.
 
@@ -54,7 +57,8 @@ Valkey sorted set per user: `feed:<user>`, score = `created_at` in milliseconds,
   Filter the candidates at read time with the same visibility rules as lab 03 — deleted authors, blocks — and
   the fan-out only has to handle posts and follows.
 - **Cap the list.** The reference keeps the newest 1,000 ids per user and the 30-day window bounds the
-  backfill. A sorted set of 1,000 UUIDs is about 104 KB in Valkey; under 128 entries Valkey stores it as a
+  backfill. The contract promises all 30 days, and a reader of many active authors has more than 1,000 posts in them: a page past the
+  end of a full list must come from the database query (§1), or the feed ends early. No test goes that deep. A sorted set of 1,000 UUIDs is about 104 KB in Valkey; under 128 entries Valkey stores it as a
   compact listpack, ~5 KB for 100 ✔. With 64 MB that is about 600 full feeds — which is why the cache evicts,
   and why a cold feed must be rebuildable (§5).
 
@@ -95,6 +99,10 @@ fan-out-on-read query (§1), and the consumer skips users whose feed is not buil
 when they come). A sentinel member marks a built but empty feed, so "nothing here" is not rebuilt on every
 request.
 
+There is a race in "skip if not built". The read takes its candidates from the DB; a post commits; the consumer sees no feed and
+skips; the read stores the feed — without that post, for good. Mark the feed as "being built" **before** the read queries the DB,
+and let the consumer add to feeds with that mark; the build then adds its ids to the list instead of replacing it.
+
 ## 6. Pages over a sorted set
 
 The cursor is `(created_at, id)`, the same keyset as in lab 02. Over a sorted set: `ZREVRANGEBYSCORE feed
@@ -122,7 +130,7 @@ Fan-out on write turns one post into as many writes as the author has followers.
 is minutes of queue work and gigabytes of cache, for a post most of them will never scroll to. The standard
 answer is **hybrid**: fan out on write for ordinary authors; for authors above a threshold, do not fan out, and
 at read time merge "my precomputed feed" with "the newest posts of the celebrities I follow" (a short list,
-read from the DB or from a per-author cache). Stage 2 of this lab has such authors.
+read from the DB or from a per-author cache). Stage 2 of this lab (planned) will have such authors.
 
 ## Interview questions
 

@@ -13,15 +13,11 @@ top: jsonpath "$.items[0].id"
 
 POST {{host}}/posts/{{p1}}/likes
 X-Viewer: rc{{run}}_u09
-HTTP *
-[Asserts]
-status < 300
+HTTP 201
 
 POST {{host}}/posts/{{p1}}/likes
 X-Viewer: rc{{run}}_u09
-HTTP *
-[Asserts]
-status < 300
+HTTP 200
 
 POST {{host}}/posts/{{p1}}/comments
 X-Viewer: rc{{run}}_u09

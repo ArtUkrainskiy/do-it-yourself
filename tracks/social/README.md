@@ -29,7 +29,7 @@ may get in the way three labs later. That is the point.
 ## How a lab works
 
 ```bash
-./poly db up postgres            # or mysql / mongo — your choice
+./poly start social/01 postgres  # or mysql / mongo — your choice
 ./poly db url                    # connection string for your service
 # ... design the schema, write the service on :8080 (any language) ...
 ./poly check                     # step by step: what is green, what is next (or keep ./poly watch open)

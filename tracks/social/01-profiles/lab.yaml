@@ -5,6 +5,7 @@
 #   title   one line
 #   goal    what to do in this step (shown when the step is next)
 #   tests   hurl files from tests/stage1/ without the extension, space-separated
+#           files in [brackets] run at the same time (a race)
 #   seed    fixture files to load through the API before this step (the tests rely on them)
 title: Profiles and registration
 steps:
@@ -38,3 +39,7 @@ steps:
     title: Search and pagination
     goal: Filters, the interest subtree, a literal q prefix, a stable cursor instead of an offset.
     tests: 23-users-search
+  - id: race
+    title: Everyone at once
+    goal: Sixteen people register the same username or the same email at the same time. One 201 each, the rest 409, no 500. A race can pass by luck, so run this step a few times.
+    tests: [race/*] 24-race-check

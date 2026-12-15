@@ -155,8 +155,13 @@ HTTP 200
 jsonpath "$.items[0].blocked_at" isString
 
 GET {{host}}/users/k{{run}}_b/blocks
-X-Viewer: k{{run}}_a
+X-Viewer: k{{run}}_z
 HTTP 403
+
+# … and for a, b does not exist here either: a 403 would tell a that b is there
+GET {{host}}/users/k{{run}}_b/blocks
+X-Viewer: k{{run}}_a
+HTTP 404
 
 GET {{host}}/users/k{{run}}_b/blocks
 HTTP 401
@@ -177,7 +182,7 @@ PUT {{host}}/users/k{{run}}_a/blocks/k{{run}}_b
 X-Viewer: k{{run}}_a
 HTTP 204
 
-# unblock: the follows do not come back
+# unblock (a has blocked b too: that does not stop b from unblocking a); the follows do not come back
 DELETE {{host}}/users/k{{run}}_b/blocks/k{{run}}_a
 X-Viewer: k{{run}}_b
 HTTP 204

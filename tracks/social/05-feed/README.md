@@ -57,7 +57,8 @@ keep building the same service, on the same DB.
 | 5 | new | `GET /feed/new-count`: the "5 new posts" button |
 | 6 | fanout | an author with 60 followers, a reader of 60 authors |
 
-The tests that wait for a change retry for up to 5 seconds. The tests of labs 01–04 must stay green.
+The tests that wait for a change retry for up to 5 seconds. The tests of labs 01–04 must stay green:
+`./poly check --all`.
 
 ## Stages
 

@@ -1,4 +1,4 @@
-// Shared helpers for the stage 2 load scripts (k6). See docs/stage2.md.
+// Shared helpers for the stage 2 load scripts (k6). 
 //
 // The runner starts k6 twice: PHASE=warmup (not measured) and PHASE=measure (steps). Environment:
 //   BASE_URL     the service
@@ -17,6 +17,7 @@
 // cursor the VU remembered from an earlier page (feed() below).
 import http from "k6/http";
 import { randomSeed } from "k6";
+import { Rate } from "k6/metrics";
 import { SharedArray } from "k6/data";
 
 export const BASE = __ENV.BASE_URL || "http://localhost:8080";
@@ -77,20 +78,26 @@ export function options(actions) {
     for (const a of actions) {
       thresholds[`http_req_duration{step:${name},action:${a}}`] = ["max>=0"];
       thresholds[`http_req_failed{step:${name},action:${a}}`] = ["rate>=0"];
+      thresholds[`answered_4xx{step:${name},action:${a}}`] = ["rate>=0"];
     }
   });
   return { scenarios, thresholds, summaryTrendStats: ["p(50)", "p(95)", "p(99)", "max", "count"] };
 }
 
+// The share of 4xx answers, per step and action. Many of them are right (a like of a post the viewer may not see is a 404),
+// so they are not errors — but a service that answers 404 to everything is fast and wrong: the report shows them.
+const answered4xx = new Rate("answered_4xx");
+function seen(r, action) { if (r.status) answered4xx.add(r.status >= 400 && r.status < 500, { action }); return r; }
+
 export function get(path, action, params = {}) {
-  return http.get(BASE + path, Object.assign({ tags: { action }, timeout: TIMEOUT }, params));
+  return seen(http.get(BASE + path, Object.assign({ tags: { action }, timeout: TIMEOUT }, params)), action);
 }
 export function post(path, body, action, headers = {}, params = {}) {
-  return http.post(BASE + path, JSON.stringify(body), Object.assign({ tags: { action }, timeout: TIMEOUT }, params,
-                   { headers: Object.assign({ "Content-Type": "application/json" }, headers, params.headers || {}) }));
+  return seen(http.post(BASE + path, JSON.stringify(body), Object.assign({ tags: { action }, timeout: TIMEOUT }, params,
+                   { headers: Object.assign({ "Content-Type": "application/json" }, headers, params.headers || {}) })), action);
 }
 export function del(path, action, params = {}) {
-  return http.del(BASE + path, null, Object.assign({ tags: { action }, timeout: TIMEOUT }, params));
+  return seen(http.del(BASE + path, null, Object.assign({ tags: { action }, timeout: TIMEOUT }, params)), action);
 }
 // Answers that are right for the request (a private profile → 403, an unfollow of a relation already gone → 404)
 // are not errors: pass `ok(403, 404)` as `responseCallback`.

@@ -12,7 +12,7 @@ info:
 
     General rules (same as lab 01):
     - Request and response bodies are JSON. Unknown fields in requests are ignored.
-    - Timestamps are RFC 3339 in UTC with millisecond precision (`2026-11-26T10:00:00.123Z`);
+    - Timestamps are RFC 3339 in UTC: exactly three digits of a second and `Z` (`2026-11-26T10:00:00.123Z`);
       dates without time are `YYYY-MM-DD`. "Day" and "week" are UTC days and ISO weeks (Monday first).
     - Errors: `validation` → 422 (with `fields`), `not_found` → 404. A request answered with 4xx changes nothing.
       Keys of `fields` for media errors start with `media` (e.g. `media` or `media[0].duration_ms`).

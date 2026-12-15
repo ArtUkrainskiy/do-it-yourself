@@ -3,7 +3,7 @@
     python report.py <run dir> [--compare <other run dir>]
 
 Reads k6-measure.json, db.json, docker.csv and meta.json from the run dir; writes report.txt and report.json there
-and prints the text. Information only: nothing here passes or fails a run (see docs/stage2.md). Stdlib only."""
+and prints the text. Information only: nothing here passes or fails a run. Stdlib only."""
 import csv, json, os, re, sys
 
 def load(path, default=None):
@@ -27,6 +27,7 @@ def k6_table(k6):
         if name == "http_req_duration":
             target.update({k.replace("p(", "p").replace(")", ""): round(x, 1) for k, x in vals.items()})
         elif name == "http_req_failed": target["failed"] = vals.get("rate", 0)
+        elif name == "answered_4xx": target["c4xx"] = vals.get("rate", 0)
         elif name == "dropped_iterations": st["dropped"] = int(vals.get("count", 0))
         elif name == "iterations": st["iterations"] = int(vals.get("count", 0))
         elif name == "http_reqs": st["reqs"] = int(vals.get("count", 0))
@@ -106,13 +107,17 @@ def text(run, steps, db, dock, meta, other=None, warnings=None):
     if steps:
         last = list(steps)[-1]
         L.append(f"\n  by action at the last step ({last}):")
-        L.append(f"  {'action':<16}{'count':>7}{'err%':>6}{'p50':>8}{'p95':>8}{'p99':>8}{'max':>9}"
+        L.append(f"  {'action':<16}{'count':>7}{'err%':>6}{'4xx%':>6}{'p50':>8}{'p95':>8}{'p99':>8}{'max':>9}"
                  + ("   p99 before" if other else ""))
         prev = (other or {}).get(last, {}).get("actions", {})
         for act, v in sorted(steps[last]["actions"].items(), key=lambda kv: -kv[1].get("p99", 0)):
             extra = f"{prev.get(act, {}).get('p99', '-'):>13}" if other else ""
-            L.append(f"  {act:<16}{int(v.get('count', 0)):>7}{v.get('failed', 0) * 100:>6.1f}{v.get('p50', 0):>8}"
+            L.append(f"  {act:<16}{int(v.get('count', 0)):>7}{v.get('failed', 0) * 100:>6.1f}"
+                     f"{(format(v['c4xx'] * 100, '.1f') if 'c4xx' in v else '-'):>6}{v.get('p50', 0):>8}"
                      f"{v.get('p95', 0):>8}{v.get('p99', 0):>8}{v.get('max', 0):>9}{extra}")
+        if any("c4xx" in v for v in steps[last]["actions"].values()):
+            L.append("  4xx%: answered 4xx. Part of it is right (closed posts, a relation already gone) and not in err%. If it grows")
+            L.append("  after a change, your service lost data or hides too much. The load does not check the answers: run ./poly check too.")
     if not db:
         L.append("\nServer: no DB statistics for this run (see k6-measure.log; db.json.bad if collecting failed)")
     if db:

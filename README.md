@@ -14,7 +14,7 @@ All you need is **Docker** (with Compose v2) and **bash**. Hurl, the seeding scr
 nothing else to install. Windows: run it from WSL2.
 
 ```bash
-git clone git@github.com:ArtUkrainskiy/do-it-yourself.git && cd do-it-yourself
+git clone https://github.com/ArtUkrainskiy/do-it-yourself.git && cd do-it-yourself
 
 ./poly setup postgres                # once: checks the environment, pulls the DB image + tools, creates .env
 ./poly start social/01               # starts the DB and shows the task
@@ -52,7 +52,7 @@ Step 3 The interest tree: At most 3 levels, path to the root, a move takes the s
 
 - every run re-checks all the previous steps: a regression is visible at once;
 - the steps after the first red one are not run; `./poly check -v` shows full requests and responses;
-- when a new step turns green, `check` offers to commit your code: `social/01-profiles · step 2/7 reference ✓`.
+- when a new step turns green, `check` offers to commit your code: `social/01-profiles · step 2/8 reference ✓`.
   That history is also your progress;
 - the reference data a step relies on is loaded through your API right before it (countries and
   languages before the reference step, and so on).
@@ -105,11 +105,12 @@ The plan and the open questions are in [BACKLOG.md](BACKLOG.md) (the author's wo
 ./poly cache|queue up|down|url|shell|reset
 ./poly mock up|down|url|logs|mode|reset   mocks of external systems (push gateway, search cluster)
 ./poly check [-v]            step by step: what is green, what is next, commit on a new green step
+./poly check --all           this lab and all the labs before it: did anything break?
 ./poly watch                 the same, re-run on service restart or code change
 ./poly labs                  list of labs
 ./poly test <lab> [-v]       all contract tests at once
 ./poly seed <lab>            only load the reference data
-./poly solve <lab>           walkthrough
+./poly solve <lab> [--stage 2]   walkthrough
 ```
 
 `./poly help` is the full reference. Settings (ports, default DB, the service URL) are in `.env`;
@@ -169,3 +170,6 @@ On Linux, test containers use `--network host`. On macOS/Windows they reach the 
 It shows the list and asks for confirmation (`--yes` skips it). It only touches what belongs to the polygon.
 An image that another project's container uses is skipped. Delete the repo folder by hand.
 
+## License
+
+[MIT](LICENSE)

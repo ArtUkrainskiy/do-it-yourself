@@ -14,7 +14,7 @@ traps behind them.
   post. Any "check, then insert" in the application has a window between the two statements.
 - The key order matters: `(post_id, user_id)` serves "who liked this post" and "did I like it". "What did I
   like" would need `(user_id, post_id)` — the contract does not ask for it, so do not pay for it.
-- `liked_at` for the list needs `(post_id, created_at)`; hot posts need `(created_at, post_id)` (§6).
+- `liked_at` for the list needs `(post_id, created_at)`; hot posts need `(created_at, post_id)` (§7).
 - **Mongo**: a `likes` collection with a unique index on `{post, user}`, not an array of user ids inside the
   post. A viral post's array grows without bound, and every like rewrites the document — the same reason
   followers were not an array in lab 03.
@@ -124,14 +124,30 @@ likes arrive (or by a stream), and "hot" sums a few rows. That is stage 2.
 
 ## 8. How the race step works
 
-`lab.yaml` lists step 5 as `14-race-setup [race/*] 14-race-check`. The runner runs the setup, then **all**
-the files in brackets at the same time (`hurl --parallel`), then the check. Twenty users like and comment on
-one post, one user taps like ten times at once, another likes and unlikes in a loop. A race is a matter of
+`lab.yaml` lists step 5 as `14-race-setup [race/*] 14-race-check`. The runner runs the setup, then
+the files in brackets in parallel (`hurl --parallel`, 16 at a time), then the check. Twenty users like and comment on
+one post, one user taps like ten times at once, another likes and unlikes from ten files at once. A race is a matter of
 luck: a broken implementation may pass once. If you are unsure, run the step a few times.
+
+---
+
+## Interview questions
+
+1. Two requests like the same post by the same user at the same time. Walk through what your database does
+   with each statement.
+2. `INSERT IGNORE` versus `ON DUPLICATE KEY UPDATE` versus `ON CONFLICT DO NOTHING`: what does each hide?
+3. Counters: count on read or store? What breaks a stored counter, and how do you repair one that drifted?
+4. A post gets 5,000 likes a second. What is the bottleneck in your design, and what do you change?
+5. In REPEATABLE READ, can a request fail to see a row that another transaction committed before this
+   request's own write finished? Show it.
+6. Comments of unlimited depth: adjacency list, materialized path, closure table, nested sets. Which would
+   you pick for Reddit, and why?
+7. A user with 200,000 likes is deleted. What does your implementation do on delete and on restore?
+8. "Trending in the last hour" for 100 million likes a day: how do you compute it?
 
 # Stage 2: a viral post
 
-Stage 1 asked for exact counters and got them by counting on every read. Stage 2 adds a year of likes, and one post
+Stage 1 asked for exact counters and got them by counting on every read. Stage 2 adds three years of likes, and one post
 that everybody likes at once. At 10 requests a second the stage 1 design already times out on MySQL and kills the
 service on MongoDB; PostgreSQL gives up at 20. Four changes fix most of it: stored counters (S1–S2), likes summed per
 hour and day (S3), a limit on queries at once (S4), and lists that cut before they join (S5).
@@ -267,7 +283,7 @@ pages as one full sort.
 - A top-K over days without adding up every post: keep each day's posts by count and stop when the K-th total
   cannot be beaten by the rest (Fagin's threshold algorithm).
 - Counters off the request: increments in a cache, flushed every second. What does the contract have to allow?
-- Scale m: the viral post gets 10× the likes. Which numbers above grow with it?
+- Scale m: ten times the users and the likes; the viral post grows too, but less. Which numbers above grow with what?
 
 ## Stage 2 interview questions
 
@@ -283,22 +299,6 @@ pages as one full sort.
 
 ---
 
-## Interview questions
-
-1. Two requests like the same post by the same user at the same time. Walk through what your database does
-   with each statement.
-2. `INSERT IGNORE` versus `ON DUPLICATE KEY UPDATE` versus `ON CONFLICT DO NOTHING`: what does each hide?
-3. Counters: count on read or store? What breaks a stored counter, and how do you repair one that drifted?
-4. A post gets 5,000 likes a second. What is the bottleneck in your design, and what do you change?
-5. In REPEATABLE READ, can a request fail to see a row that another transaction committed before this
-   request's own write finished? Show it.
-6. Comments of unlimited depth: adjacency list, materialized path, closure table, nested sets. Which would
-   you pick for Reddit, and why?
-7. A user with 200,000 likes is deleted. What does your implementation do on delete and on restore?
-8. "Trending in the last hour" for 100 million likes a day: how do you compute it?
-
----
-
 ## Appendix: the stage 2 numbers
 
 **The data.** 1,799,800 likes and 157,083 comments (25,696 of them replies, 4,711 deleted). Two thirds of the posts have a
@@ -309,8 +309,8 @@ liked 1,611 posts.
 and 40 requests per second for 30 s after a warm-up. The mix of `load/stage2.js`: a hot post opened 14%, author feeds
 12%, hashtag feeds 6% (every post with its counters), a like of a hot post 14%, a like of one of the 3 viral posts
 10%, unlike 5%, who liked 6%, comments 10%, replies 5%, a new comment or reply 6%, "hot" over the last day, week or
-month 12%. *Before*: lab 03 after its stage 2 plus the lab 04 stage 1 references — counters
-counted on read (the author's reference implementations (they are not in the repository, to avoid spoilers)).
+month 12%. *Before*: lab 03 after its stage 2 plus the lab 04 stage 1 version of the author's reference
+implementations, with counters counted on read. They are not in the repository, to avoid spoilers.
 *After*: their stage 2 version.
 
 | p99 (errors) | 10 rps | 20 rps | 40 rps |
