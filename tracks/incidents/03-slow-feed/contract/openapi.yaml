@@ -1,0 +1,53 @@
+openapi: 3.1.0
+info:
+  title: Kadr API — incident 03
+  version: 1.0.0
+  description: |
+    A small part of Kadr: users, follows, mutes, posts, likes and the home feed. The service you are given implements it, only slowly;
+    after your repair it still must.
+
+    `X-Viewer` carries the username of the caller. Upper and lower case of a username are the same everywhere.
+    Errors: `{"error": {"code", "message"}}` — 401 `unauthorized`, 404 `not_found`, 409 `conflict`, 422 `validation`.
+
+    ## The feed
+
+    - the posts of the people you follow **and your own**, newest first, without the authors you have muted;
+    - all of them, however old: somebody who follows three authors who stopped writing last year sees their old posts;
+    - what happens is in the feed at once: a new post, a like, a follow, a mute.
+
+    ## How fast
+
+    A page of the feed within 200 ms, for **every** reader: one who follows nobody, three, 50 or 3,000 people. Also at 40 feeds and 20
+    profiles a second (95% of the answers).
+servers:
+  - url: http://localhost:8080
+paths:
+  /health:
+    get: { responses: { "200": { description: the service works } } }
+  /users:
+    post:
+      description: "`{username, display_name}` → 201 `{id, username, display_name}`; a taken username, in any case → 409."
+      responses: { "201": { description: created }, "409": { description: taken }, "422": { description: invalid } }
+  /users/{username}:
+    get:
+      description: "The profile: `id`, `username`, `display_name`, `posts_count`."
+      responses: { "200": { description: OK }, "404": { description: unknown } }
+  /users/{username}/follow:
+    put: { responses: { "204": { description: "you follow them, also if you did already" }, "401": { description: no viewer }, "404": { description: unknown }, "422": { description: yourself } } }
+    delete: { responses: { "204": { description: you do not follow them }, "401": { description: no viewer }, "404": { description: unknown }, "422": { description: yourself } } }
+  /users/{username}/mute:
+    put: { responses: { "204": { description: "they are muted, also if they were already" }, "401": { description: no viewer }, "404": { description: unknown }, "422": { description: yourself } } }
+    delete: { responses: { "204": { description: they are not muted }, "401": { description: no viewer }, "404": { description: unknown }, "422": { description: yourself } } }
+  /posts:
+    post:
+      description: "`{text}` (X-Viewer required) → 201, the post: `id`, `author`, `text`, `like_count`, `liked_by_me`, `created_at`."
+      responses: { "201": { description: created }, "401": { description: no viewer }, "422": { description: invalid } }
+  /posts/{id}:
+    get: { responses: { "200": { description: the post }, "401": { description: no viewer }, "404": { description: unknown } } }
+  /posts/{id}/likes:
+    post: { responses: { "201": { description: liked now }, "200": { description: was already liked }, "401": { description: no viewer }, "404": { description: unknown } } }
+    delete: { responses: { "204": { description: "not liked, also if it was not" }, "401": { description: no viewer }, "404": { description: unknown } } }
+  /feed:
+    get:
+      description: "`{items, next_cursor}`: posts as above. `limit` 1–50, 20 by default; `cursor` = `next_cursor` of the page before; null on the last page."
+      responses: { "200": { description: OK }, "401": { description: no viewer }, "422": { description: a bad limit or cursor } }

@@ -664,7 +664,7 @@ app_remove() { docker rm -f "$(app_name 1)" "$(app_name 2)" >/dev/null 2>&1; }
 app_needs_push() { [[ " $(lab_requires "$1") " == *" push "* ]]; }
 app_infra() { is_running postgres && { ! app_needs_push "$1" || is_running push; }; }
 app_wait() {   # [copy]
-  local i n="${1:-1}"; for i in $(seq 1 120); do
+  local i n="${1:-1}"; for i in $(seq 1 600); do      # the first start fills the database
     curl -s -m 2 "$(app_url "$n")/health" 2>/dev/null | grep -q '"ok"' && return 0
     [ -n "$(docker ps -q --filter "name=^$(app_name "$n")\$")" ] || break
     sleep 0.5
@@ -767,19 +767,23 @@ $(printf '\033[1m%s\033[0m' "$title")  ($lab_id)
   ./poly solve $lab_id      walkthrough — LAST
 EOF
 }
+incident_load() {   # <lab> reproduce|check — load/incident.js, capped
+  local lab="$1" push
+  [ -z "$(docker ps -aq --filter name=^poly-k6$)" ] || { echo "another load is running (container poly-k6): wait, or docker rm -f poly-k6"; return 1; }
+  push="http://127.0.0.1:$(port_of push | cut -d' ' -f2)"
+  [ "$(uname -s)" = "Linux" ] || push="${push/127.0.0.1/host.docker.internal}"
+  # shellcheck disable=SC2046
+  timeout --foreground --kill-after=15 120 docker run --rm --init --name poly-k6 $(docker_net_args) --cpus "${POLY_K6_CPUS:-0.5}" \
+    --memory "${POLY_K6_MEMORY:-384m}" --memory-swap "${POLY_K6_MEMORY:-384m}" -v "$lab/load:/load:ro" -e "MODE=$2" \
+    -e "BASE_URL=$(container_app_url)" -e "BASE2_URL=$(container_url "$(app_url 2)")" -e "PUSH_BASE=$push" "$K6_IMAGE" run --quiet --log-output=none /load/incident.js
+}
 cmd_reproduce() {
   local lab; lab=$(incident_lab "${1:-}") || exit 1
   require_docker
   app_infra "$lab" || die "start the incident first: ./poly start ${lab#"$ROOT/tracks/"}"
   app_deploy "$lab"
-  [ -z "$(docker ps -aq --filter name=^poly-k6$)" ] || die "another load is running (container poly-k6): wait, or docker rm -f poly-k6"
   note "$(lab_field "$lab" reproduce)"
-  local push; push="http://127.0.0.1:$(port_of push | cut -d' ' -f2)"
-  [ "$(uname -s)" = "Linux" ] || push="${push/127.0.0.1/host.docker.internal}"
-  # shellcheck disable=SC2046
-  timeout --foreground --kill-after=15 120 docker run --rm --init --name poly-k6 $(docker_net_args) --cpus "${POLY_K6_CPUS:-0.5}" \
-    --memory "${POLY_K6_MEMORY:-384m}" --memory-swap "${POLY_K6_MEMORY:-384m}" -v "$lab/load:/load:ro" \
-    -e "BASE_URL=$(container_app_url)" -e "BASE2_URL=$(container_url "$(app_url 2)")" -e "PUSH_BASE=$push" "$K6_IMAGE" run --quiet --log-output=none /load/incident.js
+  incident_load "$lab" reproduce
   local rc=$?
   ! app_needs_push "$lab" || cmd_mock mode push '{}' >/dev/null
   [ $rc -eq 0 ] || die "the load did not finish (exit $rc)"
@@ -1247,12 +1251,12 @@ time_vars() {
 # Files are paths under tests/stage1 without .hurl. A missing file is printed as "missing <name>".
 step_groups() {
   local dir="$1/tests/stage1" spec="$2" tok f seq="" par=0 pfiles=""
-  spec="${spec//[/ [ }"; spec="${spec//]/ ] }"
+  spec="${spec//\"/}"; spec="${spec//[/ [ }"; spec="${spec//]/ ] }"      # YAML wants quotes around a value that starts with @
   for tok in $spec; do
     case "$tok" in
       "[") [ -n "$seq" ] && echo "seq$seq"; seq=""; par=1; pfiles="" ;;
       "]") echo "par$pfiles"; par=0 ;;
-      @crash) [ -n "$seq" ] && echo "seq$seq"; seq=""; echo "crash" ;;
+      @crash|@load) [ -n "$seq" ] && echo "seq$seq"; seq=""; echo "${tok#@}" ;;
       *)
         if [ $par -eq 1 ]; then
           for f in "$dir"/$tok.hurl; do
@@ -1278,6 +1282,13 @@ run_step() {
   is_incident "$lab" || mark_touched tests      # an incident has its own database
   while read -r kind names; do
     if [ "$kind" = crash ]; then app_crash >> "$out" 2>&1 || { echo "the service did not come back after a kill" >> "$out"; rc=1; break; }; continue; fi
+    if [ "$kind" = load ]; then
+      incident_load "$lab" check > "$out.part" 2>&1 || rc=1
+      n=$(sed -n 's/^\([0-9]*\) requests.*/\1/p' "$out.part" | head -1); total=$((total + ${n:-0}))
+      [ "${n:-0}" -gt 0 ] || { echo "the load has sent nothing" >> "$out.part"; rc=1; }
+      cat "$out.part" >> "$out"; [ $rc -eq 0 ] || break; continue
+    fi
+    [ "$kind" = seq ] || [ "$kind" = par ] || [ "$kind" = missing ] || { echo "lab.yaml: cannot read the tests of this step" > "$out"; return 2; }
     [ "$kind" = missing ] && { echo "lab.yaml: no tests/stage1/$names.hurl" > "$out"; return 2; }
     files=()
     for t in $names; do files+=("/work/${lab#"$ROOT/"}/tests/stage1/$t.hurl"); done

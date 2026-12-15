@@ -8,8 +8,9 @@
 |---|---|---|
 | 01 | [The app froze](01-slow-gateway/) | "Nothing opens, not even profiles" |
 | 02 | [The numbers do not add up](02-wrong-counters/) | "19 likes, and 71 people in the list" |
+| 03 | [The feed is slow since Monday](03-slow-feed/) | "On staging everything answers in 10 ms" |
 
-More are planned: a feed that became slow after a release, deadlocks, duplicate
+More are planned: deadlocks, duplicate
 pushes, a migration that stopped the service. They are independent: take them in any order.
 
 ## How it works
