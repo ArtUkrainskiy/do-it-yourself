@@ -1,0 +1,68 @@
+openapi: 3.1.0
+info:
+  title: Kadr API — incident 01
+  version: 1.0.0
+  description: |
+    A small part of Kadr: users, posts, likes, comments, notifications. The service you are given implements it; after
+    your repair it still must.
+
+    `X-Viewer` carries the username of the caller (set by our API gateway). Errors:
+    `{"error": {"code", "message"}}` — 401 `unauthorized`, 404 `not_found`, 409 `conflict`, 422 `validation`.
+
+    ## Pushes
+
+    A like or a comment on someone else's post creates a notification for the author of the post, and one push to their
+    phone. A second like by the same person (after an unlike) creates neither.
+
+    The push gateway is an external service: `POST {PUSH_URL}` with an `Idempotency-Key` header and
+    `{"user_id", "type", "text"}`. 202 — delivered. It may be slow (give it up to 10 s), answer 500 or 503, or be
+    unreachable. A key it has already delivered is not delivered again.
+
+    What we promise:
+    - **The API does not depend on the gateway.** Whatever the gateway does, every request answers within 1 s.
+    - **A push is never lost** once the like or the comment has been answered with 201 — not when the gateway is down, not
+      when our process is killed. It arrives within 10 s on a normal day, within 60 s after the gateway or our service
+      is back.
+    - **It arrives once.**
+    - Pushes are for what happens now. Notifications from before your release are history: their pushes are never sent.
+servers:
+  - url: http://localhost:8080
+paths:
+  /health:
+    get: { responses: { "200": { description: the service works } } }
+  /users:
+    post:
+      description: "`{username, display_name}` → 201 `{id, username, display_name}`; a taken username → 409."
+      responses: { "201": { description: created }, "409": { description: taken }, "422": { description: invalid } }
+  /users/{username}:
+    get:
+      description: "The profile: `id`, `username`, `display_name`, `posts_count`, `likes_received`."
+      responses: { "200": { description: OK }, "404": { description: unknown } }
+  /users/{username}/posts:
+    get:
+      description: "`{items}` — the latest 20 posts, newest first."
+      responses: { "200": { description: OK }, "404": { description: unknown } }
+  /posts:
+    post:
+      description: "`{text}` (X-Viewer required) → 201, the post: `id`, `author`, `text`, `like_count`, `comment_count`, `created_at`."
+      responses: { "201": { description: created }, "401": { description: no viewer }, "422": { description: invalid } }
+  /posts/{id}:
+    get: { responses: { "200": { description: the post }, "404": { description: unknown } } }
+  /posts/{id}/likes:
+    post:
+      description: "X-Viewer required. 201 — liked now, 200 — was already liked; `{like_count}`."
+      responses: { "201": { description: liked }, "200": { description: already }, "401": { description: no viewer }, "404": { description: unknown } }
+    delete:
+      description: "X-Viewer required. 200 `{like_count}`, also if there was no like."
+      responses: { "200": { description: OK }, "401": { description: no viewer }, "404": { description: unknown } }
+  /posts/{id}/comments:
+    post:
+      description: "`{text}` (X-Viewer required) → 201 `{id, author, text, created_at}`."
+      responses: { "201": { description: created }, "401": { description: no viewer }, "404": { description: unknown }, "422": { description: invalid } }
+    get:
+      description: "`{items}`, the first 100, oldest first."
+      responses: { "200": { description: OK }, "404": { description: unknown } }
+  /notifications:
+    get:
+      description: "X-Viewer required. `{items}` — the latest 50: `id`, `kind` (like | comment), `post_id`, `actor`, `created_at`."
+      responses: { "200": { description: OK }, "401": { description: no viewer } }

@@ -86,6 +86,7 @@ configurations are in `.run/` (the "sqlpolygon" folder in the Run menu): `poly c
 | Theme | Level | Status |
 |---|---|---|
 | [Kadr social network](tracks/social/) | from simple to medium | labs 01–08 ready (stage 1: correctness); stage 2 (volume and load) for 02, 03, 04 |
+| [Incidents](tracks/incidents/) | medium | a ready-made service to repair, no other lab needed: 01 ready (an external call that froze the app) |
 | Ticket booking | from medium to hard | later |
 | Marketplace (a ready-made system to improve) | expert | later |
 
@@ -107,6 +108,7 @@ The plan and the open questions are in [BACKLOG.md](BACKLOG.md) (the author's wo
 ./poly check [-v]            step by step: what is green, what is next, commit on a new green step
 ./poly check --all           this lab and all the labs before it: did anything break?
 ./poly verify                stage 2: are the answers right on the imported data, before and after a load?
+./poly reproduce | app | hint   incidents: show the problem, the given service, the next hint
 ./poly watch                 the same, re-run on service restart or code change
 ./poly labs                  list of labs
 ./poly test <lab> [-v]       all contract tests at once

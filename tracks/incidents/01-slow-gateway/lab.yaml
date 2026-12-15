@@ -1,0 +1,25 @@
+# An incident: the service is given, the learner repairs it. Format of the steps: see tracks/social/01-profiles/lab.yaml.
+# `service:` — the folder that `./poly start` copies to solutions/ and runs; `database:` — its own database in the engine;
+# `@crash` in `tests:` kills the service (SIGKILL) and starts it again.
+title: The app froze
+requires: db push
+engine: postgres
+service: service
+database: incident_01
+steps:
+  - id: contract
+    title: Nothing is broken
+    goal: The API and the pushes work as before while the gateway is healthy. History is not pushed again.
+    tests: 10-contract
+  - id: slow
+    title: The gateway is slow
+    goal: The gateway answers in 3 s. Likes, comments and reads still answer within a second; every push arrives in the end.
+    tests: 20-slow-setup [slow/*] 21-slow-check
+  - id: down
+    title: The gateway is down
+    goal: The gateway answers 503 for a while. Nobody notices in the app; after it is back every push arrives, once.
+    tests: 30-down
+  - id: crash
+    title: The service is killed
+    goal: The process dies (SIGKILL) while pushes are waiting or on their way. After the restart each of them arrives, once.
+    tests: 40-crash-waiting @crash 41-crash-waiting-check 42-crash-sending @crash 43-crash-sending-check

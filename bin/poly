@@ -83,6 +83,12 @@ Working on a lab (the lab is remembered by `poly start`):
   poly watch [lab]                    keep checking: re-run on service restart or code change
                                       ([r] re-run, [c] commit, [q] quit)
 
+Incidents (tracks/incidents: a ready-made service with a problem; `poly start incidents/01`):
+  poly reproduce                      show the problem: people use the app while something goes wrong
+  poly app restart|logs [-f]|shell    the service: rebuild and restart, its log, psql in its database
+  poly app diff|reset|down            your changes; the data as before the incident (code kept); stop it
+  poly hint                           the next hint
+
 Labs:
   poly labs                           list labs
   poly seed <lab>                     load the reference data through YOUR API
@@ -309,6 +315,7 @@ cmd_db() {
         --wipe) wipe=1 ;;
         *) die "usage: poly stop [--wipe]  (or: poly db down [--wipe])" ;;
       esac
+      docker rm -f "$APP_CONTAINER" >/dev/null 2>&1      # the service of an incident, if any
       local profiles=() e
       for e in "${ALL_SERVICES[@]}"; do profiles+=(--profile "$e"); done
       if [ $wipe -eq 1 ]; then
@@ -636,6 +643,136 @@ cmd_snapshot() {
       rm -r -- "${SNAP_DIR:?}/$name"; ok "removed $name" ;;
     *) die "usage: poly snapshot save|restore|list|rm [name]" ;;
   esac
+}
+
+# ───────────────────────── incidents: the service is given ─────────────────────────
+# A lab whose lab.yaml has `service:` comes with a service to repair. `poly start` copies it to solutions/; the runner
+# builds it and runs it in a container (so that it can kill it), with a database of its own next to `polygon`.
+APP_IMAGE="sqlpolygon-app"
+APP_CONTAINER="sqlpolygon-app-1"
+lab_field() { [ -f "$1/lab.yaml" ] && sed -n "s/^$2: *//p" "$1/lab.yaml" | head -1; }
+is_incident() { [ -n "$(lab_field "$1" service)" ]; }
+app_dir() { echo "${POLY_SOLUTION_DIR:-$ROOT/solutions}/${1#"$ROOT/tracks/"}"; }
+app_port() { local p; p=$(echo "$APP_URL" | sed -nE 's#^[a-z]+://[^:/]+:([0-9]+).*#\1#p'); echo "${p:-80}"; }
+app_running() { [ -n "$(docker ps -q --filter "name=^$APP_CONTAINER\$")" ]; }
+app_psql() { docker exec "$(container_of postgres)" psql -q -U polygon -d "$1" -v ON_ERROR_STOP=1 "${@:2}"; }
+app_wait() {
+  local i; for i in $(seq 1 120); do
+    curl -s -m 2 "$APP_URL/health" 2>/dev/null | grep -q '"ok"' && return 0
+    app_running || break
+    sleep 0.5
+  done
+  docker logs --tail 15 "$APP_CONTAINER" 2>&1 | sed 's/^/  /'
+  return 1
+}
+app_database() {   # creates the incident's database if there is none; the service's migrations fill it
+  local db; db=$(lab_field "$1" database)
+  [ -n "$(app_psql postgres -At -c "SELECT 1 FROM pg_database WHERE datname='$db'")" ] && return 0
+  app_psql postgres -c "CREATE DATABASE $db" && app_psql "$db" -f /docker-entrypoint-initdb.d/00-init.sql >/dev/null
+}
+# Builds the service from the learner's folder and (re)starts it if the code has changed or it is not running.
+app_deploy() {
+  local lab="$1" force="${2:-0}" dir img
+  dir=$(app_dir "$lab")
+  [ -f "$dir/Dockerfile" ] || die "no service in ${dir#"$ROOT/"}: ./poly start ${lab#"$ROOT/tracks/"}"
+  if ! docker build -t "$APP_IMAGE" "$dir" > "$STATE_DIR/app-build.log" 2>&1; then
+    tail -15 "$STATE_DIR/app-build.log"; die "the service does not build (${STATE_DIR#"$ROOT/"}/app-build.log)"
+  fi
+  img=$(docker image inspect -f '{{.Id}}' "$APP_IMAGE")
+  if [ "$force" -eq 0 ] && app_running && [ "$(docker inspect -f '{{.Image}}' "$APP_CONTAINER")" = "$img" ]; then return 0; fi
+  docker rm -f "$APP_CONTAINER" >/dev/null 2>&1
+  ! port_busy "$(app_port)" || die "port $(app_port) is taken by another process (your service of another lab?): stop it, the incident's service runs there"
+  # the gateway forgets the pushes of the version before
+  docker restart -t 1 "$(container_of push)" >/dev/null; wait_healthy push >/dev/null
+  app_database "$lab" || die "cannot create the database"
+  docker run -d --init --name "$APP_CONTAINER" --label "com.docker.compose.project=$PROJECT" --label com.docker.compose.service=app \
+    --network "${PROJECT}_default" -p "127.0.0.1:$(app_port):8080" --cpus 1 --memory 256m --memory-swap 256m \
+    -e "DATABASE_URL=postgresql://polygon:polygon@postgres:5432/$(lab_field "$lab" database)" -e "PUSH_URL=http://push:8090/push" \
+    "$APP_IMAGE" >/dev/null || die "the service does not start"
+  app_wait || die "the service does not answer at $APP_URL/health (its log is above; all of it: ./poly app logs)"
+  ok "the service is running: $APP_URL  (code: ${dir#"$ROOT/"})"
+}
+app_crash() {   # SIGKILL, as the OOM killer would do it, and a new start
+  app_running || { echo "the service does not run in the runner's container: nothing to kill (./poly app restart)"; return 1; }
+  docker kill -s KILL "$APP_CONTAINER" >/dev/null && sleep 1 && docker start "$APP_CONTAINER" >/dev/null && app_wait
+}
+incident_lab() { local lab; lab=$(current_lab "${1:-}") || exit 1; is_incident "$lab" || die "${lab#"$ROOT/tracks/"} has no ready-made service. The incidents: ./poly labs"; echo "$lab"; }
+cmd_app() {
+  local sub="${1:-}" lab dir db; shift || true
+  lab=$(incident_lab) || exit 1
+  dir=$(app_dir "$lab"); db=$(lab_field "$lab" database)
+  require_docker
+  case "$sub" in
+    up|restart) is_running postgres && is_running push || die "start the incident first: ./poly start ${lab#"$ROOT/tracks/"}"
+                app_deploy "$lab" 1 ;;
+    down)  docker rm -f "$APP_CONTAINER" >/dev/null 2>&1; ok "the service is stopped" ;;
+    logs)  docker logs --tail 100 ${1:+"$1"} "$APP_CONTAINER" ;;
+    shell) is_running postgres || die "PostgreSQL is not running"; docker exec -it "$(container_of postgres)" psql -U polygon -d "$db" ;;
+    diff)  diff -ruN -x __pycache__ -x .git "$lab/$(lab_field "$lab" service)" "$dir" | sed -e "s#$ROOT/##g"; return 0 ;;
+    reset) is_running postgres || die "PostgreSQL is not running"
+           docker rm -f "$APP_CONTAINER" >/dev/null 2>&1
+           app_psql postgres -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" || die "reset failed"
+           note "the database is as it was before the incident (your code is kept)"
+           app_deploy "$lab" 1 ;;
+    *) die "usage: poly app restart|logs [-f]|shell|diff|reset|down" ;;
+  esac
+}
+start_incident() {
+  local lab="$1" lab_id="${1#"$ROOT/tracks/"}" dir title
+  dir=$(app_dir "$lab"); title=$(grep -m1 '^# ' "$lab/README.md" | sed 's/^# //')
+  svc_up "$(lab_field "$lab" engine)"; svc_up push
+  mkdir -p "$STATE_DIR"
+  if [ ! -d "$dir" ]; then
+    mkdir -p "$(dirname "$dir")" && cp -R "$lab/$(lab_field "$lab" service)" "$dir" || die "cannot copy the service"
+    ok "the service's code is yours now: ${dir#"$ROOT/"}"
+  fi
+  state_set lab "$lab_id"
+  app_deploy "$lab"
+  cat <<EOF
+
+$(printf '\033[1m%s\033[0m' "$title")  ($lab_id)
+
+  The ticket:      ${lab#"$ROOT/"}/README.md
+  The promises:    ${lab#"$ROOT/"}/contract/openapi.yaml
+  The code:        ${dir#"$ROOT/"}/
+  The service:     $APP_URL
+
+  ./poly reproduce          see the incident (45 s)
+  ./poly check              is it repaired? (builds and restarts the service if you changed it)
+  ./poly app logs [-f]      the log of the service
+  ./poly app shell          psql in its database
+  ./poly app restart | reset | diff
+  ./poly mock logs -f       what the push gateway receives
+  ./poly hint               stuck: the next hint
+  ./poly solve $lab_id      walkthrough — LAST
+EOF
+}
+cmd_reproduce() {
+  local lab; lab=$(incident_lab "${1:-}") || exit 1
+  require_docker
+  is_running postgres && is_running push || die "start the incident first: ./poly start ${lab#"$ROOT/tracks/"}"
+  app_deploy "$lab"
+  [ -z "$(docker ps -aq --filter name=^poly-k6$)" ] || die "another load is running (container poly-k6): wait, or docker rm -f poly-k6"
+  note "people use the app for 45 s; after 10 s the push gateway becomes slow (6 s per push) for 20 s"
+  local push; push="http://127.0.0.1:$(port_of push | cut -d' ' -f2)"
+  [ "$(uname -s)" = "Linux" ] || push="${push/127.0.0.1/host.docker.internal}"
+  # shellcheck disable=SC2046
+  timeout --foreground --kill-after=15 120 docker run --rm --init --name poly-k6 $(docker_net_args) --cpus "${POLY_K6_CPUS:-0.5}" \
+    --memory "${POLY_K6_MEMORY:-384m}" --memory-swap "${POLY_K6_MEMORY:-384m}" -v "$lab/load:/load:ro" \
+    -e "BASE_URL=$(container_app_url)" -e "PUSH_BASE=$push" "$K6_IMAGE" run --quiet --log-output=none /load/incident.js
+  local rc=$?
+  cmd_mock mode push '{}' >/dev/null
+  [ $rc -eq 0 ] || die "the load did not finish (exit $rc)"
+}
+cmd_hint() {
+  local lab; lab=$(current_lab "${1:-}") || exit 1
+  local f="$lab/hints.md" key n total
+  [ -f "$f" ] || die "this lab has no hints; the walkthrough: ./poly solve ${lab#"$ROOT/tracks/"}"
+  key="hint-$(basename "$lab")"; total=$(grep -c '^## ' "$f"); n=$(( $(state_get "$key" || echo 0) + 1 ))
+  [ "$n" -le "$total" ] || { n=$total; note "that was the last one; next is the walkthrough: ./poly solve ${lab#"$ROOT/tracks/"}"; }
+  awk -v n="$n" '/^## / { i++ } i == n' "$f"
+  state_set "$key" "$n"
+  [ "$n" -eq "$total" ] || printf '\033[2mhint %d of %d\033[0m\n' "$n" "$total"
 }
 
 # ───────────────────────── stage 2: load and report ─────────────────────────
@@ -1095,6 +1232,7 @@ step_groups() {
     case "$tok" in
       "[") [ -n "$seq" ] && echo "seq$seq"; seq=""; par=1; pfiles="" ;;
       "]") echo "par$pfiles"; par=0 ;;
+      @crash) [ -n "$seq" ] && echo "seq$seq"; seq=""; echo "crash" ;;
       *)
         if [ $par -eq 1 ]; then
           for f in "$dir"/$tok.hurl; do
@@ -1117,8 +1255,9 @@ run_step() {
   local lab="$1" out="$2" run="$3"; shift 3
   local kind names t files total=0 n rc=0 mode
   : > "$out"
-  mark_touched tests
+  is_incident "$lab" || mark_touched tests      # an incident has its own database
   while read -r kind names; do
+    if [ "$kind" = crash ]; then app_crash >> "$out" 2>&1 || { echo "the service did not come back after a kill" >> "$out"; rc=1; break; }; continue; fi
     [ "$kind" = missing ] && { echo "lab.yaml: no tests/stage1/$names.hurl" > "$out"; return 2; }
     files=()
     for t in $names; do files+=("/work/${lab#"$ROOT/"}/tests/stage1/$t.hurl"); done
@@ -1162,6 +1301,7 @@ cmd_check() {
     shift
   done
   local lab; lab=$(current_lab "$id") || exit 1
+  [ $all -eq 0 ] || ! is_incident "$lab" || die "every incident has a service of its own: poly check without --all"
   if [ $all -eq 1 ]; then      # the labs share one service: every lab of the theme up to this one
     local l
     for l in "$(dirname "$lab")"/[0-9][0-9]-*/; do
@@ -1178,6 +1318,11 @@ cmd_check() {
   title=$(sed -n 's/^title: *//p' "$lab/lab.yaml" | head -1)
   require_docker
 
+  if is_incident "$lab"; then
+    is_running postgres && is_running push || die "start the incident first: ./poly start $lab_id"
+    app_deploy "$lab"
+    trap 'cmd_mock mode push "{}" >/dev/null 2>&1' EXIT      # a red step must not leave the gateway broken
+  fi
   local engine; engine=$(running_engine)
   printf '\033[1m%s\033[0m %s · db %s · service %s\n\n' "$lab_id" "$title" "${engine:-not running}" "$APP_URL"
 
@@ -1211,7 +1356,7 @@ $(grep -v '✗' "$tmp/seed" | grep -v '^seed: ' | head -5)"; }
       fi
       status=1
       # keep the error, drop the summary; container paths -> repo paths (clickable in the IDE)
-      failed_out=$(sed -e '/^Failure \/work\//,$d' -e "s#/work/tracks/#tracks/#g" "$tmp/out")
+      failed_out=$(sed -e '/^Success \/work\//d' -e '/^-\{20,\}$/d' -e '/^\(Executed files\|Succeeded files\|Failed files\|Duration\): /d' -e '/^Failure \/work\//,$d' -e "s#/work/tracks/#tracks/#g" "$tmp/out")
     fi
     printf '  \033[31m✗\033[0m %s \033[33m← you are here\033[0m\n' "$label"
   done
@@ -1248,6 +1393,7 @@ $(grep -v '✗' "$tmp/seed" | grep -v '^seed: ' | head -5)"; }
   fi
 
   [ $status -eq 0 ] || return 1
+  if is_incident "$lab"; then ok "all $n steps are green: the incident is closed. What else could be done: ./poly solve $lab_id"; return 0; fi
   ok "all $n steps are green: stage 1 of $lab_id is done. Walkthrough: ./poly solve $lab_id"
   [ ! -f "$lab/load/stage2.js" ] || note "then stage 2, volume and load: ${lab#"$ROOT/"}/README.md"
 }
@@ -1381,7 +1527,7 @@ cmd_uninstall() {
   if [ $keep_images -eq 0 ]; then
     local all=()
     for e in "${ALL_SERVICES[@]}"; do all+=($("${COMPOSE[@]}" --profile "$e" config --images "$e")); done
-    all+=("$HURL_IMAGE" "$PY_IMAGE")
+    all+=("$HURL_IMAGE" "$PY_IMAGE" "$APP_IMAGE")
     for img in "${all[@]}"; do
       [ -n "$(docker images -q "$img" 2>/dev/null)" ] || continue
       # an image is skipped if a container that is NOT ours uses it
@@ -1452,6 +1598,8 @@ cmd_start() {
   title=$(grep -m1 '^# ' "$lab/README.md" | sed 's/^# //')
   req=" $(lab_requires "$lab") "
   require_docker
+  if is_incident "$lab"; then start_incident "$lab"; return; fi
+  if app_running; then note "stopping the incident's service: yours runs on $APP_URL"; docker rm -f "$APP_CONTAINER" >/dev/null; fi
   svc_up "$engine"
   local extra="" hints="" k
   for k in cache queue; do
@@ -1514,6 +1662,9 @@ case "${1:-help}" in
   snapshot) shift; cmd_snapshot "$@" ;;
   load) shift; cmd_load "$@" ;;
   verify) shift; cmd_verify "$@" ;;
+  app) shift; cmd_app "$@" ;;
+  reproduce) shift; cmd_reproduce "$@" ;;
+  hint) shift; cmd_hint "$@" ;;
   report) shift; cmd_report "$@" ;;
   test)  shift; cmd_test "$@" ;;
   check) shift; cmd_check "$@" ;;

@@ -24,7 +24,7 @@ may get in the way three labs later. That is the point.
 | 07 | [24-hour stories](07-stories/) | content that disappears |
 | 08 | [Search, trends, analytics](08-search/) | people search, trends, the search cluster |
 | 09 | Contract v2 on live data | migration without downtime |
-| 10 | Break/fix: "the previous team's network" | everything above, in someone else's code |
+| 10 | Break/fix | grew into a theme of its own, which needs no other lab: [Incidents](../incidents/) |
 
 ## How a lab works
 
