@@ -117,7 +117,7 @@ def text(run, steps, db, dock, meta, other=None, warnings=None):
                      f"{v.get('p95', 0):>8}{v.get('p99', 0):>8}{v.get('max', 0):>9}{extra}")
         if any("c4xx" in v for v in steps[last]["actions"].values()):
             L.append("  4xx%: answered 4xx. Part of it is right (closed posts, a relation already gone) and not in err%. If it grows")
-            L.append("  after a change, your service lost data or hides too much. The load does not check the answers: run ./poly check too.")
+            L.append("  after a change, your service lost data or hides too much. The load does not check the answers: run ./poly verify.")
     if not db:
         L.append("\nServer: no DB statistics for this run (see k6-measure.log; db.json.bad if collecting failed)")
     if db:

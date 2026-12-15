@@ -73,6 +73,7 @@ may come twice, answer `{"accepted": N}` with N = all lines of the batch. How to
 ```bash
 ./poly db reset                     # an empty DB
 ./poly import social/02             # generates the dataset (scale s: 50,000 users, 420,029 posts) once, imports it; resumable
+./poly verify                       # are the answers right on all of this data? (about a minute)
 ./poly snapshot save                # the imported state, to start every experiment from
 ./poly load social/02 --label "first"          # warm-up, then 10, 20, 40 requests/s for 30 s each, then the report
 # change something, then measure it from the same data:
@@ -82,8 +83,12 @@ may come twice, answer `{"accepted": N}` with N = all lines of the batch. How to
 ./poly report --compare <the first run>        # runs are in .poly/runs/02-posts/
 ```
 
-The load measures speed, not answers. After every change that makes it faster, run `./poly check --all`: the tests create
-their own data, so they work on the imported database too (then restore the snapshot before the next load).
+The load measures speed, not answers. `./poly verify` checks the answers at this volume: it computes the right ones from the
+data files and asks your service — whole feeds and lists, counters, rankings, deleted and private accounts. Run it after the
+import, after every change that makes something faster, and after a load: then it checks that nothing of the import is lost and
+that the counters still agree with their lists. A request your service gives up on (a dropped connection, 503, 504, 30 s)
+is shown as "without an answer": too slow, not wrong. It only reads. `./poly check --all` tests the contract itself: it works on the
+imported database too, but it writes (restore the snapshot before the next load).
 
 The report: latency by step and by action, `drop` (requests k6 could not even start — all its virtual users were
 waiting for you), the most expensive statements in your DB, statements per HTTP request, CPU of the containers.

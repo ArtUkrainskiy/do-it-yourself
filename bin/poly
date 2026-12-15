@@ -95,6 +95,8 @@ Stage 2 (volume and load, see the lab's README):
                                       generate the history of the lab's theme (cached in .poly/data)
   poly import <lab> [--scale s|m|l] [--seed N] [--jobs N]
                                       send it to YOUR service through POST /import/... (resumes if interrupted)
+  poly verify                         compare the answers of your service with the imported data (read only);
+                                      after a load too: nothing lost, the counters agree with the lists
   poly snapshot save [name]           copy the data of the running DB (and broker) — after import, once
   poly snapshot restore [name]        put it back: a clean imported state in a minute instead of a new import
   poly snapshot list|rm <name>
@@ -503,7 +505,7 @@ cmd_import() {
     -v "$(dataset_dir):/data:ro" -v "$STATE_DIR/import:/state" "$PY_IMAGE" \
     python -I -u /work/tools/data/importer.py /data "/state/$(basename "$st")" "$(container_app_url)" --lab "$num" --jobs "$jobs" \
     || die "import stopped: fix and run it again — it resumes where it stopped (the contract: tracks/$theme/stage2/import.yaml)"
-  ok "imported"
+  ok "imported. Are the answers right at this volume? ./poly verify"
 }
 
 # poly snapshot save|restore|list|rm [name]: docker volumes of the running DB and broker, copied while stopped.
@@ -727,6 +729,33 @@ seconds_of() {   # 30s | 2m -> seconds; anything else dies
   if [ "${BASH_REMATCH[2]}" = m ]; then echo $(( BASH_REMATCH[1] * 60 )); else echo "${BASH_REMATCH[1]}"; fi
 }
 
+# Something wrote to the imported data (the load, the tests): poly verify then allows for what they add
+mark_touched() {
+  local e f; e=$(running_of db) || return 0
+  for f in $(import_state_of "$e"); do
+    grep -q '"touched"' "$f" || json_set "$f" touched "$1"
+  done
+}
+# The answers of the service against the imported dataset, at full volume (tools/data/verify.py). Read only.
+cmd_verify() {
+  [ $# -eq 0 ] || die "usage: poly verify   (it compares with what was imported into the running DB)"
+  require_docker; check_app
+  local engine st; engine=$(running_of db) || die "no DB is running: poly db up"
+  st=$(import_state_of "$engine")
+  [ -n "$st" ] || die "nothing is imported into $engine: poly import <lab> (without an import, poly check is the test)"
+  [ "$(echo "$st" | wc -l)" -eq 1 ] || die "several imports recorded for $engine: poly db reset and import one"
+  local id theme scale seed; id=$(basename "$st" .json); id=${id%-"$engine"}       # theme-scale-seed
+  seed=${id##*-}; id=${id%-*}; scale=${id##*-}; theme=${id%-*}
+  local ds; ds=$(dataset_dir)
+  [ -f "$ds/manifest.json" ] || die "no dataset $theme/$scale-$seed: poly data $theme/02 --scale $scale --seed $seed"
+  note "comparing your service with the imported data ($theme/$scale-$seed on $engine)"
+  # shellcheck disable=SC2046
+  if docker run --rm --memory "${POLY_DATA_MEMORY:-1500m}" --memory-swap "${POLY_DATA_MEMORY:-1500m}" --user "$(id -u):$(id -g)" \
+    $(docker_net_args) -v "$ROOT/tools:/work/tools:ro" -v "$ds:/data:ro" -v "$STATE_DIR/import:/state:ro" "$PY_IMAGE" \
+    python -I -u /work/tools/data/verify.py /data "/state/$(basename "$st")" "$(container_app_url)"; then
+    ok "the answers match the imported data"
+  else die "not everything matches: wrong or missing answers, or the check could not run (see above)"; fi
+}
 cmd_load() {
   local rates="10,20,40" step="30s" warmup="20s@10" label="" seed_load=1 args=() given=0
   while [ $# -gt 0 ]; do
@@ -767,6 +796,7 @@ cmd_load() {
   [ -z "$(docker ps -aq --filter name=^poly-k6$)" ] || die "another poly load is running (container poly-k6): wait, or docker rm -f poly-k6"
   docker run --rm --user "$(id -u):$(id -g)" -v "$ROOT/tools:/work/tools:ro" -v "$ds:/data" "$PY_IMAGE" \
     python -I /work/tools/data/samples.py /data || die "samples failed"
+  mark_touched load
   local run; run="$RUNS_DIR/$(basename "$lab")/$(date -u +%Y%m%d-%H%M%S)"
   mkdir -p "$run"
   local nsteps; nsteps=$(echo "$rates" | tr ',' '\n' | grep -c .)
@@ -1087,6 +1117,7 @@ run_step() {
   local lab="$1" out="$2" run="$3"; shift 3
   local kind names t files total=0 n rc=0 mode
   : > "$out"
+  mark_touched tests
   while read -r kind names; do
     [ "$kind" = missing ] && { echo "lab.yaml: no tests/stage1/$names.hurl" > "$out"; return 2; }
     files=()
@@ -1482,6 +1513,7 @@ case "${1:-help}" in
   import) shift; cmd_import "$@" ;;
   snapshot) shift; cmd_snapshot "$@" ;;
   load) shift; cmd_load "$@" ;;
+  verify) shift; cmd_verify "$@" ;;
   report) shift; cmd_report "$@" ;;
   test)  shift; cmd_test "$@" ;;
   check) shift; cmd_check "$@" ;;

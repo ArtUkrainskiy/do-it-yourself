@@ -106,6 +106,7 @@ The plan and the open questions are in [BACKLOG.md](BACKLOG.md) (the author's wo
 ./poly mock up|down|url|logs|mode|reset   mocks of external systems (push gateway, search cluster)
 ./poly check [-v]            step by step: what is green, what is next, commit on a new green step
 ./poly check --all           this lab and all the labs before it: did anything break?
+./poly verify                stage 2: are the answers right on the imported data, before and after a load?
 ./poly watch                 the same, re-run on service restart or code change
 ./poly labs                  list of labs
 ./poly test <lab> [-v]       all contract tests at once

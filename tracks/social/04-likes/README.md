@@ -79,6 +79,7 @@ comment it answers: do not check a foreign key from a comment to a comment per b
 ```bash
 ./poly db reset
 ./poly import social/04             # + 1,799,800 likes and 157,083 comments; resumable
+./poly verify                       # are the answers right on all of this data? (about a minute)
 ./poly snapshot save                # social-04-s-1-<engine>
 ./poly load social/04 --label "first"
 ./poly snapshot restore             # then restart your service: your migrations run again
@@ -86,8 +87,12 @@ comment it answers: do not check a foreign key from a comment to a comment per b
 ./poly report --compare <the first run>
 ```
 
-The load measures speed, not answers. After every change that makes it faster, run `./poly check --all`: the tests create
-their own data, so they work on the imported database too (then restore the snapshot before the next load).
+The load measures speed, not answers. `./poly verify` checks the answers at this volume: it computes the right ones from the
+data files and asks your service — whole feeds and lists, counters, rankings, deleted and private accounts. Run it after the
+import, after every change that makes something faster, and after a load: then it checks that nothing of the import is lost and
+that the counters still agree with their lists. A request your service gives up on (a dropped connection, 503, 504, 30 s)
+is shown as "without an answer": too slow, not wrong. It only reads. `./poly check --all` tests the contract itself: it works on the
+imported database too, but it writes (restore the snapshot before the next load).
 
 One post went viral the day before the import: 9,982 likes in a day. The load opens hot posts with their counters,
 likes them (the viral ones all the time), asks who liked them, reads and writes comments, and asks for "hot" over the

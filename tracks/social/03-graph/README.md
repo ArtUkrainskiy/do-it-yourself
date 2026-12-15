@@ -75,6 +75,7 @@ users is already stored is skipped (and counted as accepted). Pending requests c
 ```bash
 ./poly db reset
 ./poly import social/03             # 50,000 users, 420,029 posts, 1,202,686 follows, 2,311 blocks; resumable
+./poly verify                       # are the answers right on all of this data? (about a minute)
 ./poly snapshot save                # social-03-s-1-<engine>
 ./poly load social/03 --label "first"
 ./poly snapshot restore             # then restart your service: your migrations run again
@@ -82,8 +83,12 @@ users is already stored is skipped (and counted as accepted). Pending requests c
 ./poly report --compare <the first run>
 ```
 
-The load measures speed, not answers. After every change that makes it faster, run `./poly check --all`: the tests create
-their own data, so they work on the imported database too (then restore the snapshot before the next load).
+The load measures speed, not answers. `./poly verify` checks the answers at this volume: it computes the right ones from the
+data files and asks your service — whole feeds and lists, counters, rankings, deleted and private accounts. Run it after the
+import, after every change that makes something faster, and after a load: then it checks that nothing of the import is lost and
+that the counters still agree with their lists. A request your service gives up on (a dropped connection, 503, 504, 30 s)
+is shown as "without an answer": too slow, not wrong. It only reads. `./poly check --all` tests the contract itself: it works on the
+imported database too, but it writes (restore the snapshot before the next load).
 
 The graph has the shape of a real one: an account with 11,125 followers (private, 3,735 requests waiting), people
 who follow 1,600 accounts, communities. The load opens profiles, scrolls follower lists, asks "who of my followees
