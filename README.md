@@ -86,7 +86,7 @@ configurations are in `.run/` (the "sqlpolygon" folder in the Run menu): `poly c
 | Theme | Level | Status |
 |---|---|---|
 | [Kadr social network](tracks/social/) | from simple to medium | labs 01–08 ready (stage 1: correctness); stage 2 (volume and load) for 02, 03, 04 |
-| [Incidents](tracks/incidents/) | medium | a ready-made service to repair, no other lab needed: 01 ready (an external call that froze the app) |
+| [Incidents](tracks/incidents/) | medium | a ready-made service to repair, no other lab needed: 01 an external call froze the app, 02 counters drift under load |
 | Ticket booking | from medium to hard | later |
 | Marketplace (a ready-made system to improve) | expert | later |
 

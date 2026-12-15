@@ -3,6 +3,7 @@ import logging
 import pathlib
 from contextlib import contextmanager
 
+import psycopg
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
@@ -30,8 +31,9 @@ def transaction():
 
 def migrate():
     """Applies migrations/*.sql that have not been applied yet, in the order of their names."""
-    with transaction() as cur:
-        cur.execute("SELECT pg_advisory_xact_lock(1)")      # several copies of the service may start at once
+    # several copies of the service may start at once: the lock first, then the transaction that looks what is done
+    with psycopg.connect(config.DATABASE_URL, autocommit=True) as lock, transaction() as cur:
+        lock.execute("SELECT pg_advisory_lock(1)")
         cur.execute("CREATE TABLE IF NOT EXISTS migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())")
         cur.execute("SELECT name FROM migrations")
         done = {r["name"] for r in cur.fetchall()}

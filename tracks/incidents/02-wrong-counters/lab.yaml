@@ -1,0 +1,26 @@
+# An incident: the service is given, the learner repairs it. Format: see tracks/incidents/01-slow-gateway/lab.yaml.
+# `copies:` — how many copies of the service run at once (the second one on POLY_APP2_PORT); `reproduce:` — what the runner says.
+title: The numbers do not add up
+requires: db
+engine: postgres
+service: service
+database: incident_02
+copies: 2
+reproduce: people like, comment and change their minds on 3 new posts for 20 s; then the counters are compared with the lists
+steps:
+  - id: contract
+    title: Nothing is broken
+    goal: One person at a time, through both copies of the service: everything works as before.
+    tests: 10-contract
+  - id: crowd
+    title: Everyone at once
+    goal: 20 people like, comment and unlike the same posts. Every number equals the length of its list; nobody gets an error.
+    tests: 20-crowd-setup [crowd/*] 21-crowd-check
+  - id: taps
+    title: The same person twice
+    goal: The same like, unlike or deletion arrives 16 times at the same moment. It counts once.
+    tests: 30-taps-setup [taps/*] 31-taps-check
+  - id: history
+    title: The old data
+    goal: The posts and authors from before your release have the right numbers too, and nobody is twice in a list.
+    tests: 40-history

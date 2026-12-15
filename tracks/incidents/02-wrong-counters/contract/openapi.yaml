@@ -1,0 +1,65 @@
+openapi: 3.1.0
+info:
+  title: Kadr API — incident 02
+  version: 1.0.0
+  description: |
+    A small part of Kadr: users, posts, likes, comments. The service you are given implements it; after your repair it
+    still must. It runs in **two copies** behind a balancer: any request may come to any of them.
+
+    `X-Viewer` carries the username of the caller. Errors: `{"error": {"code", "message"}}` — 401 `unauthorized`,
+    403 `forbidden`, 404 `not_found`, 409 `conflict`, 422 `validation`.
+
+    ## What the numbers mean
+
+    - `like_count` of a post = the number of people in `GET /posts/{id}/likes`;
+    - `comment_count` of a post = the number of comments in `GET /posts/{id}/comments`;
+    - `likes_received` of a user = the sum of `like_count` of their posts.
+
+    Always: when many people act at the same moment, and for everything that is already in the database.
+
+    A person likes a post **once**. Whatever arrives twice (a double tap, a retry of the app on a bad network) counts once; if a like is
+    there twice, the first one is the real one. Requests that arrive together are no reason for an error: no 500, no 409.
+servers:
+  - url: http://localhost:8080
+paths:
+  /health:
+    get: { responses: { "200": { description: the service works } } }
+  /users:
+    post:
+      description: "`{username, display_name}` → 201 `{id, username, display_name, likes_received}`; a taken username → 409."
+      responses: { "201": { description: created }, "409": { description: taken }, "422": { description: invalid } }
+  /users/{username}:
+    get:
+      description: "The profile: `id`, `username`, `display_name`, `posts_count`, `likes_received`."
+      responses: { "200": { description: OK }, "404": { description: unknown } }
+  /users/{username}/posts:
+    get:
+      description: "`{items}` — the latest 20 posts, newest first."
+      responses: { "200": { description: OK }, "404": { description: unknown } }
+  /posts:
+    post:
+      description: "`{text}` (X-Viewer required) → 201, the post: `id`, `author`, `text`, `like_count`, `comment_count`, `created_at`."
+      responses: { "201": { description: created }, "401": { description: no viewer }, "422": { description: invalid } }
+  /posts/{id}:
+    get: { responses: { "200": { description: the post }, "404": { description: unknown } } }
+  /posts/{id}/likes:
+    post:
+      description: "X-Viewer required. 201 — liked now, 200 — was already liked; `{like_count}`, this like included."
+      responses: { "201": { description: liked }, "200": { description: already }, "401": { description: no viewer }, "404": { description: unknown } }
+    delete:
+      description: "X-Viewer required. 200 `{like_count}`, also if there was no like."
+      responses: { "200": { description: OK }, "401": { description: no viewer }, "404": { description: unknown } }
+    get:
+      description: "`{items}` — who liked, the first like first: `username`, `liked_at`. At most 1,000."
+      responses: { "200": { description: OK }, "404": { description: unknown } }
+  /posts/{id}/comments:
+    post:
+      description: "`{text}` (X-Viewer required) → 201 `{id, author, text, created_at}`."
+      responses: { "201": { description: created }, "401": { description: no viewer }, "404": { description: unknown }, "422": { description: invalid } }
+    get:
+      description: "`{items}`, oldest first. At most 1,000."
+      responses: { "200": { description: OK }, "404": { description: unknown } }
+  /comments/{id}:
+    delete:
+      description: "X-Viewer required, the author of the comment. 204; a comment that is gone → 404."
+      responses: { "204": { description: deleted }, "401": { description: no viewer }, "403": { description: not yours }, "404": { description: unknown } }

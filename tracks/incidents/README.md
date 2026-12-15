@@ -7,8 +7,9 @@
 | # | Incident | The symptom |
 |---|---|---|
 | 01 | [The app froze](01-slow-gateway/) | "Nothing opens, not even profiles" |
+| 02 | [The numbers do not add up](02-wrong-counters/) | "19 likes, and 71 people in the list" |
 
-More are planned: counters that drift under load, a feed that became slow after a release, deadlocks, duplicate
+More are planned: a feed that became slow after a release, deadlocks, duplicate
 pushes, a migration that stopped the service. They are independent: take them in any order.
 
 ## How it works
@@ -32,7 +33,8 @@ walkthrough is worth more when you can compare.
   has been applied is not applied again: while you experiment, `./poly app reset` gives the database from before the
   incident back (your code stays).
 - The service has a database of its own: data you have imported for the other labs is not touched. It uses the port of your
-  own service (8080): stop yours first.
+  own service (8080): stop yours first. Some incidents run two copies of the service, the second one on 18082
+  (`POLY_APP2_PORT`).
 - The checks look at behaviour only. Several repairs are right; some that make the symptom go away are not, and the checks
   know the common ones.
 - `solutions/` is not part of this repository. `git init` there, commit the service as you got it, and you will see your

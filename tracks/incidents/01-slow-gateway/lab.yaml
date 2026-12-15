@@ -6,6 +6,7 @@ requires: db push
 engine: postgres
 service: service
 database: incident_01
+reproduce: people use the app for 45 s; after 10 s the push gateway becomes slow (6 s per push) for 20 s
 steps:
   - id: contract
     title: Nothing is broken
