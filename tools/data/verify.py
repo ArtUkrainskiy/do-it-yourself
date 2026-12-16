@@ -14,7 +14,7 @@ there. The few answers that cannot be known any more are skipped, and the output
 What does not depend on the data is checked always, whatever was written, for new items too: the fields, the order, no item
 twice, the period and the filters of the request.
 Stdlib only."""
-import argparse, bisect, collections, datetime as dt, gzip, heapq, http.client, json, os, random, re, sys, time, traceback, unicodedata
+import argparse, collections, datetime as dt, gzip, heapq, http.client, json, os, random, re, sys, time, traceback, unicodedata
 from array import array
 from urllib.parse import quote, urlencode, urlparse
 from importlib.util import spec_from_file_location, module_from_spec

@@ -1,5 +1,7 @@
 # sqlpolygon
 
+[![CI](https://github.com/ArtUkrainskiy/do-it-yourself/actions/workflows/ci.yml/badge.svg)](https://github.com/ArtUkrainskiy/do-it-yourself/actions/workflows/ci.yml)
+
 A practice ground for **designing and optimising databases from an API contract**.
 
 You are given an API contract (JSON in and out), raw reference data, and a request flow. You:

@@ -1,0 +1,13 @@
+# ruff check     (CI runs it; the rules of the runner are strict, the tools are written denser)
+target-version = "py39"
+line-length = 140
+
+[lint]
+select = ["E", "F", "W", "B", "SIM", "RET"]
+ignore = ["E501", "SIM108"]
+
+[lint.per-file-ignores]
+"tools/**" = ["E4", "E7", "B", "SIM", "RET"]
+"tests/test_stage2.py" = ["B008", "SIM115"]
+"tests/test_checkers.py" = ["E4", "E7", "B", "SIM", "RET"]
+"tracks/**" = ["E4", "E7", "B", "SIM", "RET"]

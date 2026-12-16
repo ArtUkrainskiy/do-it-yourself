@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:                         # a new push replaces the run of the one before it
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests, Python ${{ matrix.python }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.14"]      # the oldest one that README promises, and the newest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: The image for the tests with real volumes (without it they are skipped)
+        run: docker pull -q python:3.12-slim
+      - run: python -m unittest discover tests
+      - run: ./poly lint
+
+  static:
+    name: Types, style, contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -q ruff==0.17.7 mypy==2.4.1 openapi-spec-validator==0.9.0
+      - run: ruff check runner poly tests tools tracks
+      - run: mypy --python-version 3.10 runner
+      - name: OpenAPI contracts are valid
+        run: openapi-spec-validator tracks/*/*/contract/openapi.yaml tracks/*/stage2/import.yaml
+      - run: shellcheck tests/smoke.sh tracks/incidents/02-wrong-counters/rollout/measure.sh
+
+  smoke:
+    name: Real containers
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - run: tests/smoke.sh
+      - name: The log of the runner
+        if: failure()
+        run: tail -n 300 .poly/log/poly.log

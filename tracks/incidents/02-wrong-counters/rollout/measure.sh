@@ -74,4 +74,4 @@ SQL
 deadlocks() { echo "SELECT deadlocks FROM pg_stat_database WHERE datname = '$database'" | sql postgres; }
 
 printf '%-10s %12s %10s   %s\n' releases transactions deadlocks counter
-for pair in "B B" "B D" "B C1" "C1 C2" "C2 D" "D D"; do together $pair; done
+for pair in "B B" "B D" "B C1" "C1 C2" "C2 D" "D D"; do together "${pair% *}" "${pair#* }"; done

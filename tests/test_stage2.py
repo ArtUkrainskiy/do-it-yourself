@@ -13,7 +13,7 @@ from unittest import mock
 
 from support import LIKES, POSTGRES, RunnerCase, config, services, shell, state
 
-from runner import docker, labs, runs, volumes
+from runner import docker, runs, volumes
 from runner.commands import environment, history, load, snapshot
 from runner.errors import PolyError
 

@@ -85,6 +85,10 @@ python3 -m unittest discover tests                  # all, from the root of the 
 python3 -m unittest discover tests -k restore        # only the tests with this word in the name
 ```
 
+`tests/smoke.sh` runs the polygon with real containers: the three engines start, and every incident as it is given is red
+(3 to 5 minutes; it deletes the databases of the incidents). GitHub Actions (`.github/workflows/ci.yml`) runs all of it on every
+push: the tests on Python 3.9 and 3.14, `poly lint`, `ruff check`, `mypy`, the OpenAPI contracts, the smoke test.
+
 Docker is replaced by a fake at the only door (`tests/support.py: FakeShell`): a test says what a command answers and looks at what
 was run and in which order. The volume copies and `shell.py` are tested with real programs; without Docker the first are skipped.
 
