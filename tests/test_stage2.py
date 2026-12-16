@@ -128,6 +128,13 @@ class Snapshots(RunnerCase):
             self.assertFalse(snapshot.Snapshot("x").folder.exists())
             self.assertEqual(self.shell.up, {"postgres"})
 
+    def test_the_broker_comes_back_too(self):
+        self.shell.up = {"postgres", "redpanda"}
+        self.fail("save")
+        with self.assertRaisesRegex(PolyError, "no room"):
+            snapshot.save("x")
+        self.assertEqual(self.shell.up, {"postgres", "redpanda"})
+
     def test_no_room(self):
         self.replace(volumes, "size_kb", lambda volume: 10 ** 12)
         with self.assertRaisesRegex(PolyError, "not enough disk"):

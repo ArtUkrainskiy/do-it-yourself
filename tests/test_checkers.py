@@ -81,6 +81,51 @@ class Verify(unittest.TestCase):
         self.assertTrue(v.new("ann", NEW)); self.assertTrue(v.new("somebody", OLD))
         for t in (None, "soon", 5, OLD): self.assertFalse(v.new("ann", t), t)
 
+    # What does not depend on the data is checked in new items too
+    def feed(self, *new, fits=None, until=None, cursor=None, touched=True, path="/feed"):
+        """The wrong answers when the feed is these new posts and the right old ones."""
+        d = data(touched); want = [(OLD, p) for p in d.P]
+        def check(v): v.posts(path, want, pages=5, fits=fits, until=until)
+        api = types.SimpleNamespace(n=0, dead=0, last="", get=lambda path, viewer=None: (200, {"items": [*new, *(post(d, p) for p in d.P)], "next_cursor": cursor}))
+        r = verify.Report(api)
+        with contextlib.redirect_stdout(io.StringIO()): r.group("feed", lambda: check(verify.Verify(d, api, r)))
+        return r.bad
+    def fresh(self, **change): return {**post(data(True), "p0"), "id": "new", "created_at": NEW, "hashtags": ["aa"], **change}
+    def test_new_posts_are_allowed_after_a_load(self):
+        self.assertEqual(self.feed(self.fresh(), fits=verify.tagged("aa")), [])
+        self.assertNotEqual(self.feed(self.fresh(), touched=False), [])
+    def test_new_post_twice(self): self.assertNotEqual(self.feed(self.fresh(), self.fresh()), [])
+    def test_new_posts_in_a_wrong_order(self):
+        later = self.fresh(id="later", created_at="2026-01-03T00:00:00Z")
+        self.assertEqual(self.feed(later, self.fresh()), [])
+        self.assertNotEqual(self.feed(self.fresh(), later), [])
+    def test_new_post_after_the_period(self): self.assertNotEqual(self.feed(self.fresh(), until=END), [])
+    def test_new_post_that_does_not_fit(self): self.assertNotEqual(self.feed(self.fresh(hashtags=["bb"]), fits=verify.tagged("aa")), [])
+    def test_new_post_without_a_field(self):
+        for field in ("liked_by_me", "text", "author", "hashtags", "media", "like_count", "created_at", "id"):
+            x = self.fresh(); del x[field]
+            with self.subTest(field): self.assertNotEqual(self.feed(x), [])
+    def test_a_list_that_never_ends(self):
+        self.assertTrue(any("same next_cursor" in str(x) for x in self.feed(self.fresh(), cursor="c")))
+    def test_filters_of_a_search(self):
+        x = self.fresh(text="Hello World", media=[{"kind": "photo"}])
+        for params, fits in (({"tags": "aa,bb"}, False), ({"tags": "aa,bb", "tags_mode": "any"}, True), ({"author": "ann"}, True), ({"author": "bob"}, False),
+                             ({"media": "photo"}, True), ({"media": "video"}, False), ({"q": "WORLD"}, True), ({"q": "moon"}, False)):
+            with self.subTest(params): self.assertEqual(verify.found_by(params)(x), fits)
+    def test_equal_counts_are_sorted_by_tag(self):
+        def check(names, truth=dict(a=5, b=5, c=5), k=2, touched=False):
+            d = data(touched); api = types.SimpleNamespace(n=0, dead=0, last="", get=None); r = verify.Report(api); v = verify.Verify(d, api, r)
+            with contextlib.redirect_stdout(io.StringIO()):
+                r.group("top", lambda: v.top({"items": [{"tag": t, "n": 5} for t in names]}, "tag", "n", collections.Counter(truth), k, "x"))
+            return r.bad
+        self.assertEqual(check("ab"), []); self.assertNotEqual(check("ba"), []); self.assertNotEqual(check("ba", touched=True), [])
+        self.assertNotEqual(check("ac"), [])                                             # b was left out
+        self.assertEqual(check(["b_", "bä"], {"b_": 5, "bä": 5}), []); self.assertEqual(check(["bä", "b_"], {"b_": 5, "bä": 5}), [])      # a matter of the collation
+    def test_timestamps_of_any_precision(self):
+        self.assertLess(verify.moment("2026-01-01T00:00:00Z"), verify.moment("2026-01-01T00:00:00.05Z"))
+        self.assertEqual(verify.moment("2026-01-01T00:00:00.1Z"), verify.moment("2026-01-01T00:00:00.100Z"))
+        for t in (None, 5, "soon"): self.assertIsNone(verify.moment(t))
+
 class Compare(unittest.TestCase):
     meta = {"status": "complete", "engine": "postgres", "snapshot": "base (2026-01-01T00:00:00Z)"}
     def test_same(self): self.assertEqual(report.compat(self.meta, dict(self.meta)), [])

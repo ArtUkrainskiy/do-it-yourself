@@ -114,7 +114,32 @@ refuses to run it without the index ✔. Better an error in the first minute tha
 | 3 | Delete the duplicates, then `CREATE UNIQUE INDEX CONCURRENTLY`, then `ADD CONSTRAINT … UNIQUE USING INDEX` | release A makes no new duplicates. If the index fails, somebody still does: drop the `INVALID` index and look for them |
 | 4 | Recount, post by post | see below |
 | 5 | Release B: `INSERT … ON CONFLICT (post_id, user_id) DO NOTHING RETURNING id`, **still with the lock** | the constraint is there, and A and B queue at the same lock |
-| 6 | When the last copy of A is gone, release C: without the lock | B does not need it. Without step 5 in between, the copies lock in a different order: A holds the post and waits for the like that C has inserted, C waits for the post. ✔ `deadlock detected` |
+
+**You can stop here.** B is right, and likes of one post wait for each other in the final code too (they all update its row). What the lock costs is a round trip and a longer wait at a hot
+post. Measure before you remove it.
+
+**If you do remove it, the next release is not just B without the lock.** B locks the post, then the like; the code from section 2 (call it D) inserts the like, then updates the post. For two taps of *one* person:
+
+| | B | D |
+|---|---|---|
+| 1 | | `INSERT INTO likes` |
+| 2 | `SELECT … FROM posts … FOR NO KEY UPDATE` | |
+| 3 | `INSERT … ON CONFLICT DO NOTHING`: waits until D commits | |
+| 4 | | `UPDATE posts`: waits until B commits ✔ `deadlock detected` |
+
+The constraint does not help, and neither does `FOR UPDATE` in B. The data stays right (one of the two is rolled back), the service does not: PostgreSQL looks for deadlocks only after `deadlock_timeout`, a
+second, and everybody else at that post waits behind the two. ✔ Three people who like and unlike one post in 8 connections, 12 s of `pgbench`: B with B 16,770 transactions, B with D **66**.
+
+To change the order of two locks while both versions run, first give them a lock that both take **before** those two:
+
+| | What | Who runs side by side, and why that is safe |
+|---|---|---|
+| 6 | Release C1: `pg_advisory_xact_lock` on (post, user), then the lock of the post, then as B | B and C1: both lock the post before the like |
+| 7 | Release C2: the same advisory lock, then as D | C1 and C2: the order differs, but two taps of one person already queue at the advisory lock, and different people meet only at the post |
+| 8 | Release D: without the advisory lock | C2 and D: both insert the like before they touch the post |
+
+Each step starts when the **last** copy of the release before the previous one is gone. ✔ The same `pgbench` at every step: no deadlock. Deleting a comment has the same two orders (the comment, the
+post) and needs the same care.
 
 Details of steps 3 and 4:
 
