@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The polygon with real containers: every engine starts, and every incident is still broken.
+# The polygon with real containers: every engine starts, and every incident is still broken; the monitoring sees the DB.
 #
 #     tests/smoke.sh            about 5 minutes; it deletes the database of every incident and stops the services at the end
 #
@@ -34,4 +34,22 @@ for folder in tracks/incidents/[0-9]*/; do
   grep -q "← you are here" "$output" || fail "$lab: no step is red, something else went wrong"
   ./poly app down
 done
+echo "=== monitoring"
+./poly monitor up --telemetry
+# the DB of the last incident is watched; what a service sends arrives
+curl -sf -X POST http://localhost:4318/v1/traces -H "Content-Type: application/json" -d "{\"resourceSpans\": [{\"resource\": {\"attributes\": [
+  {\"key\": \"service.name\", \"value\": {\"stringValue\": \"smoke\"}}]}, \"scopeSpans\": [{\"spans\": [{\"name\": \"GET /smoke\", \"kind\": 2,
+  \"traceId\": \"5b8efff798038103d269b633813fc60c\", \"spanId\": \"eee19b7ec3c1b174\",
+  \"startTimeUnixNano\": \"$(date +%s)000000000\", \"endTimeUnixNano\": \"$(date +%s)100000000\"}]}]}]}" >/dev/null || fail "the collector takes no traces"
+for query in 'pg_stat_user_tables_n_live_tup{datname="incident_03"}' 'pg_stat_statements_query_id' 'node_memory_MemAvailable_bytes' \
+             'traces_span_metrics_calls_total{service_name="smoke"}'; do
+  for _ in $(seq 30); do
+    curl -sfG http://localhost:19090/api/v1/query --data-urlencode "query=$query" >"$output"
+    grep -q '"value"' "$output" && break
+    sleep 2
+  done
+  grep -q '"value"' "$output" || fail "Prometheus has no $query"
+done
+curl -sf http://localhost:16686/api/v3/services | grep -q smoke || fail "Jaeger has no trace"
+curl -sf http://localhost:13000/api/dashboards/uid/postgres >/dev/null || fail "Grafana has no dashboard"
 echo "=== smoke: all as expected"

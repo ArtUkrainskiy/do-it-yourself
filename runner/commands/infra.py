@@ -1,9 +1,9 @@
-"""poly db | cache | queue | mock: one service at a time, by hand"""
+"""poly db | cache | queue | mock | monitor: the infrastructure, by hand"""
 from __future__ import annotations
 
 from typing import Optional, Sequence
 
-from .. import config, docker, engines, net, services, shell, state
+from .. import config, docker, engines, monitoring, net, services, shell, state
 from ..console import note, ok, say, warn
 from ..errors import PolyError
 from ..services import CACHE, DB, MOCK, Service
@@ -14,6 +14,8 @@ def up(kind: str, name: Optional[str]) -> None:
     docker.require()
     service = services.ALL[name] if name else services.default(kind)
     services.start(service)
+    if kind == DB:
+        monitoring.follow()
     say(f"   Console:  ./poly {kind} shell")
 
 
@@ -140,3 +142,36 @@ def mock_mode(service: Service, mode: Optional[str] = None) -> str:
     except OSError as e:
         detail = e.read().decode(errors="replace") if hasattr(e, "read") else str(e)
         raise PolyError(f"{service.name} does not accept this mode: {detail}") from e
+
+
+# ── monitoring ──
+def monitor_up(telemetry: bool) -> None:
+    docker.require()
+    telemetry = telemetry or monitoring.has_telemetry()         # a second `up` does not take it away
+    monitoring.start(telemetry)
+    ok("the monitoring is ready")
+    _monitoring_addresses(telemetry)
+    if not telemetry:
+        say("   Traces and logs of your service, too: ./poly monitor up --telemetry")
+
+
+def monitor_down() -> None:
+    docker.require()
+    monitoring.stop()
+    ok("the monitoring is stopped (its history and your dashboards are kept)")
+
+
+def monitor_status() -> None:
+    docker.require()
+    if not monitoring.is_up():
+        say("the monitoring is not running: ./poly monitor up")
+        return
+    _monitoring_addresses(monitoring.has_telemetry())
+
+
+def _monitoring_addresses(telemetry: bool) -> None:
+    say(f"   Dashboards:  {monitoring.grafana()}")
+    say(f"   Prometheus:  {monitoring.PROMETHEUS_PAGE.url}")
+    if telemetry:
+        say(f"   Traces:      {monitoring.JAEGER.url}")
+        say(f"   OTLP:        {monitoring.OTLP.url}  (your service sends traces, logs and metrics here: infra/monitoring/README.md)")

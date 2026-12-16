@@ -1,0 +1,726 @@
+{
+ "uid": "mysql",
+ "title": "MySQL",
+ "tags": [
+  "testsaregreen"
+ ],
+ "timezone": "browser",
+ "refresh": "5s",
+ "time": {
+  "from": "now-15m",
+  "to": "now"
+ },
+ "graphTooltip": 1,
+ "schemaVersion": 41,
+ "links": [
+  {
+   "type": "dashboards",
+   "tags": [
+    "testsaregreen"
+   ],
+   "title": "Dashboards",
+   "asDropdown": false,
+   "includeVars": false,
+   "keepTime": true
+  }
+ ],
+ "panels": [
+  {
+   "title": "Statements a second",
+   "type": "timeseries",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "w": 12,
+    "h": 8,
+    "x": 0,
+    "y": 0
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (command) (rate(mysql_global_status_commands_total{command=~\"select|insert|update|delete|replace|commit|rollback\"}[$__rate_interval])) > 0",
+     "legendFormat": "{{command}}"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "ops",
+     "min": 0,
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 25,
+      "showPoints": "never",
+      "stacking": {
+       "mode": "normal"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    },
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    }
+   },
+   "id": 1
+  },
+  {
+   "title": "Threads",
+   "type": "timeseries",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "w": 12,
+    "h": 8,
+    "x": 12,
+    "y": 0
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "mysql_global_status_threads_connected",
+     "legendFormat": "connected"
+    },
+    {
+     "refId": "B",
+     "expr": "mysql_global_status_threads_running",
+     "legendFormat": "running"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "min": 0,
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    },
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    }
+   },
+   "id": 2
+  },
+  {
+   "title": "Waiting for row locks",
+   "type": "timeseries",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "w": 12,
+    "h": 8,
+    "x": 0,
+    "y": 8
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "mysql_global_status_innodb_row_lock_current_waits",
+     "legendFormat": "waiting now"
+    },
+    {
+     "refId": "B",
+     "expr": "rate(mysql_global_status_innodb_row_lock_waits[$__rate_interval])",
+     "legendFormat": "waits a second"
+    },
+    {
+     "refId": "C",
+     "expr": "increase(mysql_info_schema_innodb_metrics_lock_lock_deadlocks_total[1m])",
+     "legendFormat": "deadlocks in a minute"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "min": 0,
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    },
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    }
+   },
+   "id": 3
+  },
+  {
+   "title": "The oldest transaction",
+   "type": "timeseries",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "w": 12,
+    "h": 8,
+    "x": 12,
+    "y": 8
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "mysql_info_schema_innodb_trx_oldest_transaction_age_seconds",
+     "legendFormat": "{{state}}"
+    }
+   ],
+   "description": "While it lives, its locks are held and the old versions of the rows are kept (see the history below).",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "min": 0,
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    },
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    }
+   },
+   "id": 4
+  },
+  {
+   "title": "Processor of the machine",
+   "type": "timeseries",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "w": 12,
+    "h": 8,
+    "x": 0,
+    "y": 16
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (mode) (rate(node_cpu_seconds_total{mode!=\"idle\"}[$__rate_interval])) / scalar(count(count by (cpu) (node_cpu_seconds_total)))",
+     "legendFormat": "{{mode}}"
+    }
+   ],
+   "description": "All programs on this machine: the DB, your service, the load. Idle while everybody waits? Then they wait for something else: a lock, a connection, somebody's answer.",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percentunit",
+     "min": 0,
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 25,
+      "showPoints": "never",
+      "stacking": {
+       "mode": "normal"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    },
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    }
+   },
+   "id": 5
+  },
+  {
+   "title": "Memory and waiting for the disk",
+   "type": "timeseries",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "w": 12,
+    "h": 8,
+    "x": 12,
+    "y": 16
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes",
+     "legendFormat": "memory in use"
+    },
+    {
+     "refId": "B",
+     "expr": "rate(node_pressure_io_waiting_seconds_total[$__rate_interval])",
+     "legendFormat": "time in which somebody waited for the disk"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percentunit",
+     "min": 0,
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    },
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    }
+   },
+   "id": 6
+  },
+  {
+   "title": "Where the time of the DB goes: the top 10 statements",
+   "type": "timeseries",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "w": 24,
+    "h": 10,
+    "x": 0,
+    "y": 24
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "topk(10, sum by (digest_text) (rate(mysql_perf_schema_events_statements_seconds_total{schema=\"polygon\"}[$__rate_interval])) > 0)",
+     "legendFormat": "{{digest_text}}"
+    }
+   ],
+   "description": "1 = one statement is running all the time. A short statement that is called very often can be at the top.",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percentunit",
+     "min": 0,
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 25,
+      "showPoints": "never",
+      "stacking": {
+       "mode": "normal"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    },
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    }
+   },
+   "id": 7
+  },
+  {
+   "title": "Statements in the chosen period",
+   "type": "table",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "w": 24,
+    "h": 11,
+    "x": 0,
+    "y": 34
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "topk(20, sum by (digest_text) (increase(mysql_perf_schema_events_statements_seconds_total{schema=\"polygon\"}[$__range])) > 0)",
+     "legendFormat": "",
+     "format": "table",
+     "instant": true
+    },
+    {
+     "refId": "B",
+     "expr": "sum by (digest_text) (increase(mysql_perf_schema_events_statements_total{schema=\"polygon\"}[$__range]))",
+     "legendFormat": "",
+     "format": "table",
+     "instant": true
+    },
+    {
+     "refId": "C",
+     "expr": "sum by (digest_text) (increase(mysql_perf_schema_events_statements_seconds_total{schema=\"polygon\"}[$__range])) / (sum by (digest_text) (increase(mysql_perf_schema_events_statements_total{schema=\"polygon\"}[$__range])) > 0)",
+     "legendFormat": "",
+     "format": "table",
+     "instant": true
+    },
+    {
+     "refId": "D",
+     "expr": "sum by (digest_text) (increase(mysql_perf_schema_events_statements_rows_examined_total{schema=\"polygon\"}[$__range]))",
+     "legendFormat": "",
+     "format": "table",
+     "instant": true
+    }
+   ],
+   "transformations": [
+    {
+     "id": "merge",
+     "options": {}
+    },
+    {
+     "id": "organize",
+     "options": {
+      "excludeByName": {
+       "Time": true
+      },
+      "renameByName": {
+       "Value #A": "total",
+       "Value #B": "calls",
+       "Value #C": "mean",
+       "Value #D": "rows read",
+       "digest_text": "statement"
+      },
+      "indexByName": {
+       "Value #A": 0,
+       "Value #B": 1,
+       "Value #C": 2,
+       "Value #D": 3,
+       "digest_text": 4
+      }
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "decimals": 1
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "total"
+      },
+      "properties": [
+       {
+        "id": "unit",
+        "value": "s"
+       },
+       {
+        "id": "custom.width",
+        "value": 100
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "calls"
+      },
+      "properties": [
+       {
+        "id": "unit",
+        "value": "short"
+       },
+       {
+        "id": "decimals",
+        "value": 0
+       },
+       {
+        "id": "custom.width",
+        "value": 90
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "mean"
+      },
+      "properties": [
+       {
+        "id": "unit",
+        "value": "s"
+       },
+       {
+        "id": "custom.width",
+        "value": 90
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "rows read"
+      },
+      "properties": [
+       {
+        "id": "unit",
+        "value": "short"
+       },
+       {
+        "id": "decimals",
+        "value": 0
+       },
+       {
+        "id": "custom.width",
+        "value": 110
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "statement"
+      },
+      "properties": []
+     }
+    ]
+   },
+   "options": {
+    "sortBy": [
+     {
+      "displayName": "total",
+      "desc": true
+     }
+    ]
+   },
+   "id": 8
+  },
+  {
+   "title": "Rows read",
+   "type": "timeseries",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "w": 12,
+    "h": 8,
+    "x": 0,
+    "y": 45
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (handler) (rate(mysql_global_status_handlers_total{handler=~\"read_.*\"}[$__rate_interval])) > 0",
+     "legendFormat": "{{handler}}"
+    }
+   ],
+   "description": "`read_rnd_next`: rows of a full scan. `read_key`: found by an index.",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "min": 0,
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 25,
+      "showPoints": "never",
+      "stacking": {
+       "mode": "normal"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    },
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    }
+   },
+   "id": 9
+  },
+  {
+   "title": "Pages of the buffer pool",
+   "type": "timeseries",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "w": 12,
+    "h": 8,
+    "x": 12,
+    "y": 45
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "rate(mysql_global_status_innodb_buffer_pool_read_requests[$__rate_interval])",
+     "legendFormat": "asked for"
+    },
+    {
+     "refId": "B",
+     "expr": "rate(mysql_global_status_innodb_buffer_pool_reads[$__rate_interval])",
+     "legendFormat": "from the disk"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "min": 0,
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    },
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    }
+   },
+   "id": 10
+  },
+  {
+   "title": "What the threads do",
+   "type": "timeseries",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "w": 12,
+    "h": 8,
+    "x": 0,
+    "y": 53
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (state) (mysql_info_schema_processlist_threads{command!~\"sleep|daemon|binlog_dump\"}) > 0",
+     "legendFormat": "{{state}}"
+    }
+   ],
+   "description": "`waiting_for_table_metadata_lock`: an ALTER TABLE waits, and everybody behind it.",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "min": 0,
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 25,
+      "showPoints": "never",
+      "stacking": {
+       "mode": "normal"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    },
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    }
+   },
+   "id": 11
+  },
+  {
+   "title": "History of old row versions",
+   "type": "timeseries",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "w": 12,
+    "h": 8,
+    "x": 12,
+    "y": 53
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "mysql_info_schema_innodb_metrics_transaction_trx_rseg_history_len",
+     "legendFormat": "length"
+    }
+   ],
+   "description": "It grows as long as an old transaction may still want to see them.",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "min": 0,
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    },
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    }
+   },
+   "id": 12
+  }
+ ]
+}

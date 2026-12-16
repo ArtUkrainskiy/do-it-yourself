@@ -145,7 +145,7 @@ def health(container: str) -> str:
 
 def stop_all(wipe: bool) -> None:
     arguments = ["down", *(["-v"] if wipe else []), "--remove-orphans"]
-    if shell.attached(docker.compose(list(ALL), *arguments)) != 0:
+    if shell.attached(docker.compose(["*"], *arguments)) != 0:     # every profile, the monitoring too
         raise PolyError("docker compose could not stop everything (see above)")
 
 

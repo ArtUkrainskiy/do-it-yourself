@@ -147,6 +147,11 @@ def _infrastructure(commands) -> None:
     p.add_argument("-f", dest="follow", action="store_true")
     for kind in (CACHE, QUEUE):
         _broker(commands, kind)
+    monitor = _group(commands, "monitor")
+    monitor("up", lambda a: infra.monitor_up(a.telemetry)).add_argument(
+        "--telemetry", action="store_true", help="a place for the traces, logs and metrics of your service, too")
+    monitor("down", lambda _: infra.monitor_down())
+    monitor("status", lambda _: infra.monitor_status())
     mock = _group(commands, MOCK)
     for action in ("up", "down", "url", "mode", "reset"):
         p = mock(action, lambda a, action=action: infra.mock(action, a.words))

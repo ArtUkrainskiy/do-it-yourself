@@ -1,0 +1,41 @@
+# What Prometheus collects. The exporters and the queue are found by DNS: what does not run is simply not there.
+# After a change: ./poly monitor up
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+# what the OpenTelemetry collector sends (./poly monitor up --telemetry)
+otlp:
+  promote_resource_attributes: [service.name, service.instance.id]
+
+scrape_configs:
+  - job_name: postgres
+    dns_sd_configs: [{ names: [postgres-exporter], type: A, port: 9187, refresh_interval: 5s }]
+    relabel_configs: [{ target_label: instance, replacement: postgres }]      # not the address: it changes with every start
+
+  - job_name: mysql
+    dns_sd_configs: [{ names: [mysql-exporter], type: A, port: 9104, refresh_interval: 5s }]
+    relabel_configs: [{ target_label: instance, replacement: mysql }]
+
+  - job_name: mongo
+    scrape_interval: 10s
+    dns_sd_configs: [{ names: [mongo-exporter], type: A, port: 9216, refresh_interval: 5s }]
+    relabel_configs: [{ target_label: instance, replacement: mongo }]
+    metric_relabel_configs:          # the exporter has 15,000 series for an empty database
+      - source_labels: [__name__]
+        regex: "(mongodb_up|mongodb_dbstats_.*|mongodb_top_.*|mongodb_ss_(opcounters|opLatencies_.*|connections|globalLock_.*|locks_.*|extra_info_.*|metrics_(document|operation_.*|queryExecutor_.*|cursor_.*|ttl_.*)|mem_.*|network_.*|transactions_.*|wt_cache_.*|wt_concurrentTransactions_.*))"
+        action: keep
+      - { regex: "cl_id|cl_role|rs_nm|rs_state", action: labeldrop }
+
+  - job_name: redpanda
+    metrics_path: /public_metrics
+    dns_sd_configs: [{ names: [redpanda], type: A, port: 9644, refresh_interval: 15s }]
+    relabel_configs: [{ target_label: instance, replacement: redpanda }]
+
+  - job_name: machine
+    static_configs: [{ targets: ["node-exporter:9100"], labels: { instance: machine } }]
+
+  # Your service, if it has GET /metrics in the format of Prometheus. It has to listen on 0.0.0.0: this is a container, its localhost
+  # is another one. With OpenTelemetry nothing is needed here: the service sends by itself.
+  - job_name: service
+    static_configs: [{ targets: ["host.docker.internal:8080"], labels: { instance: service } }]

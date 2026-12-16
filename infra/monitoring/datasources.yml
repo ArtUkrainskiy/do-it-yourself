@@ -1,0 +1,16 @@
+apiVersion: 1
+datasources:
+  - { name: Prometheus, uid: prometheus, type: prometheus, url: "http://prometheus:9090", isDefault: true, jsonData: { timeInterval: 5s } }
+  # works after ./poly monitor up --telemetry
+  - name: Loki
+    uid: loki
+    type: loki
+    url: http://loki:3100
+    jsonData:
+      # Traces are looked at in Jaeger itself: since 2.23 it has no API any more that the data source of Grafana understands.
+      derivedFields:
+        - name: trace
+          matcherType: label
+          matcherRegex: trace_id
+          url: "http://localhost:$JAEGER_PORT/trace/$${__value.raw}"
+          urlDisplayLabel: Open in Jaeger

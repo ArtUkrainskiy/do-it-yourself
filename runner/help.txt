@@ -37,6 +37,11 @@ Mocks of external systems (labs that need them):
                                       show or set how it fails (fail_first, fail, delay_ms, delay, down)
   poly mock reset [name]              forget everything it received
 
+Monitoring (optional, next to any lab; about 0.5 GB of memory, with telemetry 0.7 GB):
+  poly monitor up [--telemetry]       Prometheus and Grafana with dashboards for the running DB and the machine;
+                                      --telemetry: also Jaeger, Loki and an OTLP address for your service
+  poly monitor status|down            the addresses; stop it (the history and your dashboards are kept)
+
 Working on a lab (the lab is remembered by `poly start`):
   poly check [lab] [-v] [--no-commit] run the lab's steps in order, stop at the first red one,
                                       offer to commit when a new step turns green

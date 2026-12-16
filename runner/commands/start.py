@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Sequence
 
-from .. import config, docker, incident, labs, services, state
+from .. import config, docker, incident, labs, monitoring, services, state
 from ..console import BOLD, note, ok, say, styled
 from ..errors import PolyError
 from ..labs import Lab
@@ -41,6 +41,7 @@ def _start_lab(lab: Lab, chosen: dict) -> None:
             services.start(mock)
             started.append(mock)
     state.remember("lab", lab.id)
+    monitoring.follow()
     _explain_lab(lab, started)
 
 
@@ -74,6 +75,7 @@ def _start_incident(lab: Lab) -> None:
     incident.copy_code(lab)
     state.remember("lab", lab.id)
     incident.deploy(lab)
+    monitoring.follow()
     folder = config.short(lab.path)
     second = f" and {incident.url(2)} (two copies)" if incident.copies(lab) > 1 else ""
     say(f"\n{styled(lab.heading, BOLD)}  ({lab.id})\n")
@@ -113,4 +115,6 @@ def status() -> None:
     for service in services.ALL.values():
         if service.name in up:
             say(f"{service.kind:<6} {service.name:<10} {services.health(up[service.name]):<9} {service.address}")
+    if monitoring.PROMETHEUS in up:
+        say(f"monitor  {monitoring.grafana()}  (./poly monitor status)")
     say(f"app    {config.settings.app_url}")

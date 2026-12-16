@@ -53,6 +53,8 @@ class FakeShell:
 
     def _docker(self, command: list[str]) -> shell.Result:
         out = ""
+        if command[0] == "env":                                    # env NAME=value docker ...
+            command = command[2:]
         if command[:2] == ["docker", "compose"]:
             service = command[-1]
             if "up" in command:

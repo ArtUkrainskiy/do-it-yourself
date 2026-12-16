@@ -133,6 +133,9 @@ def _start(lab: Lab, copy: int) -> None:
         "--network", f"{docker.PROJECT}_default", "-p", f"127.0.0.1:{port(copy)}:8080",
         "--cpus", "1", "--memory", "256m", "--memory-swap", "256m",
         "-e", f"DATABASE_URL=postgresql://polygon:polygon@postgres:5432/{database(lab)}", "-e", "PUSH_URL=http://push:8090/push",
+        # for an OpenTelemetry SDK, should the learner add one (./poly monitor up --telemetry)
+        "-e", "OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4318", "-e", "OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf",
+        "-e", f"OTEL_SERVICE_NAME=kadr-{copy}",
         IMAGE], what="the service does not start")
 
 

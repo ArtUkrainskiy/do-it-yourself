@@ -68,13 +68,15 @@ COMPARABLE = [("engine", "the DB"), ("dataset", "the dataset"), ("dataset_finger
               ("t0", "the import (T0)"), ("rates", "the steps"), ("step", "the step length"), ("warmup", "the warm-up"),
               ("load_seed", "the load seed"), ("load_scripts", "the load scripts (lib.js, stage2.js)"),
               ("k6", "the k6 limits"), ("machine", "the machine"), ("db_config", "the DB settings"),
-              ("db_container", "the DB container limits"), ("snapshot", "the snapshot they started from")]
+              ("db_container", "the DB container limits"), ("snapshot", "the snapshot they started from"),
+              ("monitoring", "the monitoring (it takes a part of the processor)")]
 
 def compat(meta, other_meta):
     """What differs between two runs, besides the service itself."""
     out = []
     for k, what in COMPARABLE:
-        a, b = meta.get(k), other_meta.get(k)
+        before = "off" if k == "monitoring" else None         # runs older than the monitoring do not say it
+        a, b = meta.get(k, before), other_meta.get(k, before)
         if a is None and b is None or k == "snapshot" and not (a and b): continue      # a missing snapshot is reported below
         if a is None or b is None: out.append(f"{what}: known for one run only (older run?)")
         elif a != b: out.append(f"{what} differ ({b!r} vs {a!r})")

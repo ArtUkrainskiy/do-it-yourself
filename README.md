@@ -84,6 +84,13 @@ Open the polygon root as the project: `solutions/` is picked up as a second git 
 configurations are in `.run/` (the "testsaregreen" folder in the Run menu): `poly check`, `poly check -v`, `poly watch`,
 `poly db up / shell / reset`. Paths in the errors (`tracks/.../12-interests.hurl:12`) are clickable.
 
+## Monitoring
+
+Optional, next to any lab: `./poly monitor up` starts Prometheus and Grafana with dashboards for the running DB and the machine,
+`./poly monitor up --telemetry` also takes the traces and logs of your service (OpenTelemetry, Jaeger, Loki). On a big project you find the
+slow statement on a dashboard and the slow call in a trace; `EXPLAIN` comes last. How to connect your service and where to look:
+[infra/monitoring/README.md](infra/monitoring/README.md).
+
 ## Themes
 
 | Theme | Level | Status |
@@ -108,6 +115,7 @@ The plan and the open questions are in [BACKLOG.md](BACKLOG.md) (the author's wo
 ./poly db up|down|status|url|shell|reset|logs
 ./poly cache|queue up|down|url|shell|reset
 ./poly mock up|down|url|logs|mode|reset   mocks of external systems (push gateway, search cluster)
+./poly monitor up|down|status   optional: Prometheus, Grafana, dashboards; --telemetry: traces and logs of your service
 ./poly check [-v]            step by step: what is green, what is next, commit on a new green step
 ./poly check --all           this lab and all the labs before it: did anything break?
 ./poly verify                stage 2: are the answers right on the imported data, before and after a load?
@@ -132,6 +140,7 @@ poly, runner/            the runner, in Python; how it works and how to debug it
 infra/compose.yml        PostgreSQL 17 / MySQL 8.4 / MongoDB 8.0 (replica set), equal CPU/RAM limits;
                          a cache, Valkey 8; a queue, Redpanda (Kafka API)
 infra/db/*               configs: pg_stat_statements + auto_explain, slow log + performance_schema, profiler
+infra/monitoring/        optional: Prometheus, Grafana and its dashboards, the OpenTelemetry collector
 tools/mocks/push.py      a mock push gateway: records every call, fails on command (`poly mock mode`)
 tools/mocks/search.py    a mock search cluster: versioned documents, fails on command
 tests/                   tests of the polygon itself: python3 -m unittest discover tests
@@ -161,6 +170,7 @@ steps, and a report to compare your own runs — no thresholds to pass (see the 
 | Redpanda (Kafka protocol) | `127.0.0.1:19092` | `POLY_KAFKA_PORT` |
 | Push gateway (mock) | `http://127.0.0.1:18090/push` | `POLY_PUSH_PORT` |
 | Search cluster (mock) | `http://127.0.0.1:18091/docs` | `POLY_SEARCH_PORT` |
+| Grafana, Prometheus, Jaeger, OTLP (optional) | `http://localhost:13000`, `:19090`, `:16686`, `:4318` | `POLY_GRAFANA_PORT`, … |
 | your service | `http://localhost:8080` | `POLY_APP_URL` |
 
 Login/password `polygon` / `polygon`, database `polygon`. One DB runs

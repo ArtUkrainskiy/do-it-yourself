@@ -195,6 +195,124 @@ services:
       timeout: 3s
       retries: 30
 
+  # ───────── monitoring (./poly monitor): never needed by a lab, may run next to any of them ─────────
+  prometheus:
+    profiles: [monitoring]
+    image: prom/prometheus:v3.17.0
+    cpus: "0.5"
+    mem_limit: 320m
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=2d
+      - --storage.tsdb.retention.size=1GB
+      - --web.enable-otlp-receiver
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:${POLY_PROMETHEUS_PORT:-19090}:9090"
+    extra_hosts: ["host.docker.internal:host-gateway"]
+
+  grafana:
+    profiles: [monitoring]
+    image: grafana/grafana:13.4.0
+    cpus: "1"
+    mem_limit: 1g                    # it needs 250 MB, the rest is a cache of files. With 384 MB it reads itself from the disk without end
+    environment:
+      # nobody has to log in: the port is open to this machine only
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      # it calls nobody outside
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_LOG_LEVEL: warn
+      JAEGER_PORT: "${POLY_JAEGER_PORT:-16686}"         # for the links from the log to the traces
+    volumes:
+      - ./monitoring/datasources.yml:/etc/grafana/provisioning/datasources/polygon.yml:ro
+      - ./monitoring/dashboards.yml:/etc/grafana/provisioning/dashboards/polygon.yml:ro
+      - ./monitoring/dashboards:/etc/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:${POLY_GRAFANA_PORT:-13000}:3000"
+
+  # the processor, the memory and the disk of this machine (on macOS and Windows: of the virtual machine of Docker)
+  node-exporter:
+    profiles: [monitoring]
+    image: prom/node-exporter:v1.10.2
+    cpus: "0.2"
+    mem_limit: 64m
+    command: [--collector.disable-defaults, --collector.cpu, --collector.meminfo, --collector.diskstats, --collector.loadavg, --collector.pressure]
+
+  # One exporter at a time, for the DB that runs (runner/monitoring.py).
+  postgres-exporter:
+    profiles: [postgres-exporter]
+    image: prometheuscommunity/postgres-exporter:v0.21.1
+    cpus: "0.2"
+    mem_limit: 64m
+    environment:
+      # track=none: what the exporter asks does not get into pg_stat_statements, the reports and the checks count only your statements
+      DATA_SOURCE_NAME: "postgresql://polygon:polygon@postgres:5432/${POLY_MONITORED_DATABASE:-polygon}?sslmode=disable&application_name=monitoring&options=-c%20pg_stat_statements.track%3Dnone"
+    command: [--collector.stat_statements, --collector.stat_statements.include_query, --collector.stat_statements.query_length=300]
+
+  mysql-exporter:
+    profiles: [mysql-exporter]
+    image: prom/mysqld-exporter:v0.21.0
+    cpus: "0.2"
+    mem_limit: 64m
+    command:
+      - --config.my-cnf=/etc/mysql.cnf
+      - --no-collect.slave_status
+      - --collect.info_schema.innodb_metrics
+      - --collect.info_schema.innodb_trx
+      - --collect.info_schema.processlist
+      - --collect.perf_schema.eventsstatements
+      - --collect.perf_schema.eventsstatements.digest_text_limit=300
+    volumes:
+      - ./monitoring/mysql.cnf:/etc/mysql.cnf:ro
+
+  mongo-exporter:
+    profiles: [mongo-exporter]
+    image: percona/mongodb_exporter:0.55.0
+    cpus: "0.2"
+    mem_limit: 128m
+    command: ["--mongodb.uri=mongodb://mongo:27017/?directConnection=true", --collector.diagnosticdata, --collector.dbstats, --collector.topmetrics]
+
+  # ./poly monitor up --telemetry: traces, logs and metrics that your service sends
+  collector:
+    profiles: [telemetry]
+    image: otel/opentelemetry-collector-contrib:0.167.0
+    cpus: "0.5"
+    mem_limit: 192m
+    command: [--config=/etc/collector.yml]
+    volumes:
+      - ./monitoring/collector.yml:/etc/collector.yml:ro
+    ports:
+      - "127.0.0.1:${POLY_OTLP_GRPC_PORT:-4317}:4317"
+      - "127.0.0.1:${POLY_OTLP_PORT:-4318}:4318"
+
+  jaeger:
+    profiles: [telemetry]
+    image: jaegertracing/jaeger:2.23.0
+    cpus: "0.5"
+    mem_limit: 256m
+    environment: { GOMEMLIMIT: 200MiB }
+    command: ["--set=extensions.jaeger_storage.backends.some_storage.memory.max_traces=10000"]
+    tmpfs: [/tmp]
+    ports:
+      - "127.0.0.1:${POLY_JAEGER_PORT:-16686}:16686"
+
+  loki:
+    profiles: [telemetry]
+    image: grafana/loki:3.7.11
+    cpus: "0.5"
+    mem_limit: 256m
+    environment: { GOMEMLIMIT: 200MiB }
+
 # Tools (hurl, seed) are started by the runner with `docker run`, not from here:
 # on Linux they need `--network host` to reach an app listening on localhost.
 
@@ -207,3 +325,7 @@ volumes:
     name: testsaregreen-mongo-data
   redpanda-data:
     name: testsaregreen-redpanda-data
+  prometheus-data:
+    name: testsaregreen-prometheus-data
+  grafana-data:
+    name: testsaregreen-grafana-data

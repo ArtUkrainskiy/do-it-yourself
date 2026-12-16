@@ -5,7 +5,7 @@ import re
 import sys
 from typing import Sequence
 
-from .. import config, docker, incident, net, services, shell, state
+from .. import config, docker, incident, monitoring, net, services, shell, state
 from ..console import confirm, note, ok, say, warn
 from ..errors import PolyError
 
@@ -119,7 +119,7 @@ def _remove(what: str, command: list[str], names: list[str]) -> bool:
 def _removable_images() -> list[str]:
     """The images of the polygon that are here and that no container of somebody else uses."""
     removable = []
-    for image in [*services.images(services.ALL.values()), docker.HURL_IMAGE, docker.PYTHON_IMAGE, docker.K6_IMAGE, incident.IMAGE]:
+    for image in [*services.images(services.ALL.values()), *monitoring.images(), docker.HURL_IMAGE, docker.PYTHON_IMAGE, docker.K6_IMAGE, incident.IMAGE]:
         if not docker.has_image(image) or image in removable:
             continue
         users = docker.lines("ps", "-a", "--filter", f"ancestor={image}", "--format", '{{.Names}}\t{{.Label "com.docker.compose.project"}}')

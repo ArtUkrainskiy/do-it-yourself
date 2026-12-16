@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, Optional, Sequence
 
-from .. import config, docker, engines, k6, labs, net, runs, services, shell, state
+from .. import config, docker, engines, k6, labs, monitoring, net, runs, services, shell, state
 from ..console import note, say, warn
 from ..errors import PolyError
 from ..labs import Lab
@@ -230,7 +230,7 @@ def _describe(lab: Lab, this: Import, engine: engines.Engine, plan: Plan, label:
         "snapshot": state.restored_snapshot(services.ALL[engine.name]),
         "rates": plan.rates, "step": plan.step, "step_seconds": seconds(plan.step), "warmup": plan.warmup, "load_seed": plan.seed,
         "polygon_commit": _commit(), "load_scripts": _fingerprint(config.TOOLS / "load" / "lib.js", lab.load_script),
-        "db_config": engine.describe(),
+        "db_config": engine.describe(), "monitoring": "on" if monitoring.is_up() else "off",
         "db_container": shell.run(["docker", "inspect", "-f", "cpus={{.HostConfig.NanoCpus}} memory={{.HostConfig.Memory}}",
                                    docker.container_of(engine.name)]).out.strip(),
         "machine": {"cpus": os.cpu_count(), "memory_mb": _memory_mb()}, "k6": k6.limits(),

@@ -38,12 +38,13 @@ From the top to the bottom; a module uses only those below it, or beside it.
 |---|---|
 | `cli.py`, `help.txt` | the words of the command line and which function they call; how every error ends |
 | `commands/` | one module per group of commands: what the user sees, in which order things happen |
-| &nbsp;&nbsp;`start` `infra` `environment` | start, stop, status; db, cache, queue, mock; doctor, setup, uninstall |
+| &nbsp;&nbsp;`start` `infra` `environment` | start, stop, status; db, cache, queue, mock, monitor; doctor, setup, uninstall |
 | &nbsp;&nbsp;`lab` `check` `watch` | labs, solve, hint, lint; check, test, seed; watch |
 | &nbsp;&nbsp;`app` | reproduce, app: the incidents |
 | &nbsp;&nbsp;`history` `snapshot` `load` | stage 2: data, import, verify; snapshot; load, report |
 | `testing.py` | runs the tests of a step: sequences, races, kills, loads |
 | `incident.py` | the service of an incident: build, deploy, kill, load |
+| `monitoring.py` | Prometheus, Grafana, the exporter that follows the DB |
 | `runs.py` | the folders of the load runs, and the report |
 | `solution.py` | the commits in `solutions/` |
 | `state.py` | what is remembered between commands |
