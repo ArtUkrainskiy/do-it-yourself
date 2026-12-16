@@ -56,8 +56,8 @@ def url(copy: int) -> str:
     return config.settings.app_url if copy == 1 else f"http://localhost:{port(copy)}"
 
 
-def is_running() -> bool:
-    return docker.is_up(container(1))
+def is_running(copy: int = 1) -> bool:
+    return docker.is_up(container(copy))
 
 
 def remove() -> None:
@@ -90,7 +90,7 @@ def deploy(lab: Lab, force: bool = False) -> None:
     if not (code(lab) / "Dockerfile").exists():
         raise PolyError(f"no service in {config.short(code(lab))}: ./poly start {lab.id}")
     image = _build(lab)
-    if not force and is_running() and _image_of(container(1)) == image:
+    if not force and all(is_running(copy) and _image_of(container(copy)) == image for copy in range(1, copies(lab) + 1)):
         return
     remove()
     if net.port_busy(port(1)):

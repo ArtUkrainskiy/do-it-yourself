@@ -50,6 +50,10 @@ def container_of(service: str) -> str:
     return found
 
 
+def has_image(image: str) -> bool:
+    return bool(lines("images", "-q", image))
+
+
 def is_up(container: str) -> bool:
     return bool(lines("ps", "-q", "--filter", f"name=^{container}$"))
 

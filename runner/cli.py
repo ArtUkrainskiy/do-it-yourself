@@ -47,7 +47,8 @@ def _run(arguments: Sequence[str]) -> int:
     """Runs the command. All errors end here: one the user can act on is a sentence, any other is a bug with a traceback in the log."""
     try:
         parsed = parse(arguments)
-        return parsed.run(parsed) or 0
+        run = _help if parsed.show_help else parsed.run      # `poly --help db reset` must not reset anything
+        return run(parsed) or 0
     except UsageError as e:
         error(str(e))
         return 1

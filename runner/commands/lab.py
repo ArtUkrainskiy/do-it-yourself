@@ -82,8 +82,6 @@ def problems_of(lab: Lab) -> Iterator[str]:
     for name in requires:
         if name not in known:
             yield f"lab.yaml: requires: unknown `{name}` (known: {', '.join(sorted(known))})"
-    if not steps:
-        yield "lab.yaml: no steps"
     for step in steps:
         for name in step.seed:
             if name not in fixtures:

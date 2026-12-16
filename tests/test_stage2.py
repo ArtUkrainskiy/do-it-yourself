@@ -188,7 +188,7 @@ class Snapshots(RunnerCase):
 
     def test_a_complete_snapshot_stays_if_the_db_does_not_start(self):
         for error in (PolyError("not healthy"), KeyboardInterrupt()):
-            with self.subTest(error), mock.patch.object(services, "start_and_wait", side_effect=error):
+            with self.subTest(error), mock.patch.object(services, "wait_healthy", side_effect=error):
                 self.shell.up = {"postgres"}
                 with self.assertRaises(type(error)):
                     snapshot.save("x")
@@ -215,6 +215,42 @@ class Snapshots(RunnerCase):
             snapshot.restore("x")
         self.assertEqual(state.imported(POSTGRES), self.this)      # the data and what we know about it are there
         self.assertIsNotNone(state.restored_snapshot(POSTGRES))
+
+    def test_everything_runs_after_ctrl_c_in_the_replacement(self):
+        self.shell.up = {"postgres", "redpanda", "valkey"}
+        snapshot.save("x")
+        self.replace(volumes, "replace_with_unpacked", self.step("replace", lambda *_: os.kill(os.getpid(), signal.SIGINT)))
+        with self.assertRaises(KeyboardInterrupt):
+            snapshot.restore("x")
+        self.assertEqual(self.shell.up, {"postgres", "redpanda", "valkey"})
+        self.assertTrue(self.shell.ran("flushall"))
+
+    def test_ctrl_c_while_one_service_starts_does_not_leave_the_next_one_stopped(self):
+        self.shell.up = {"postgres", "redpanda"}
+        snapshot.save("x")
+        for command in (lambda: snapshot.restore("x"), lambda: snapshot.save("y")):
+            with mock.patch.object(services, "wait_healthy", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                command()
+            self.assertEqual(self.shell.up, {"postgres", "redpanda"})
+
+    def test_a_damaged_snapshot_is_found_before_anything_stops(self):
+        snapshot.save("x")
+        folder = snapshot.Snapshot("x").folder
+        saved = {file: file.read_text() for file in (folder / "meta", folder / self.this.file.name)}
+        damage = (("meta", "saved=now\n"), ("meta", "services=oracle\nsaved=now\n"), ("meta", "services=postgres\n"),
+                  (self.this.file.name, "{broken"), (self.this.file.name, "[]"), (self.this.file.name, ""), ("x.json", "{}"),
+                  ("social-s-1-oracle.json", "{}"))
+        for name, text in damage:
+            self.shell.commands.clear()
+            self.steps.clear()
+            (folder / name).write_text(text)
+            with self.subTest(name=name, text=text), self.assertRaisesRegex(PolyError, "damaged"):
+                snapshot.restore("x")
+            self.assertFalse(self.shell.ran("stop postgres"))
+            self.assertNotIn("unpack", [step for step, _ in self.steps])
+            (folder / name).unlink()
+            for file, content in saved.items():
+                file.write_text(content)
 
     def test_the_mark_of_a_volume_that_is_gone(self):
         state.mark_restored(POSTGRES, "x")

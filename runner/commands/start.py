@@ -25,7 +25,7 @@ def start(words: Sequence[str]) -> None:
 
 
 def _start_lab(lab: Lab, chosen: dict) -> None:
-    if incident.is_running():
+    if any(incident.is_running(copy) for copy in range(1, incident.MAX_COPIES + 1)):
         note(f"stopping the incident's service: yours runs on {config.settings.app_url}")
         incident.remove()
     started = []

@@ -77,7 +77,11 @@ def run_hurl(files: Sequence[Path], run_id: str, options: Sequence[str], at_once
         mounts={"/work/tracks:ro": config.TRACKS}, reach_host=True), check=False)
     text = result.out + result.err
     executed = EXECUTED.search(text)
-    return Outcome(result.ok, int(executed[1]) if executed else 0, EXECUTED.sub("", text).replace("/work/tracks/", "tracks/"))
+    requests = int(executed[1]) if executed else 0
+    output = EXECUTED.sub("", text).replace("/work/tracks/", "tracks/")
+    if result.ok and not requests:       # nothing was checked: that is not green
+        output += "the tests have sent no request\n"
+    return Outcome(result.ok and requests > 0, requests, output)
 
 
 def _variables(run_id: str) -> list[str]:

@@ -93,6 +93,17 @@ class Words(RunnerCase):
                 self.assertIn(message, self.printed())
         self.assertEqual(self.shell.commands, [])
 
+    def test_help_before_a_command_runs_nothing(self):
+        for words in ("--help db reset", "-h stop --wipe", "--debug --help snapshot rm demo", "db reset --help", "db -h reset"):
+            with self.subTest(words), mock.patch.object(cli.infra, "db_reset") as reset, mock.patch.object(cli.start, "stop") as stop, \
+                    mock.patch.object(cli.snapshot, "remove") as remove:
+                try:
+                    self.assertEqual(cli._run(words.split()), 0)
+                except SystemExit as e:          # argparse leaves this way after the help of one command
+                    self.assertEqual(e.code, 0)
+                for command in (reset, stop, remove):
+                    command.assert_not_called()
+
     def test_help_names_every_command(self):
         for words in ([], ["help"], ["--help"], ["-h"]):
             self.assertEqual(cli._run(words), 0)

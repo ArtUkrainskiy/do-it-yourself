@@ -36,7 +36,7 @@ def doctor() -> int:
             free.append(service.port)
     if free:
         ok(f"ports are free: {' '.join(map(str, free))}")
-    if _has_image(docker.HURL_IMAGE):
+    if docker.has_image(docker.HURL_IMAGE):
         ok("images are pulled")
     else:
         note("images are not pulled yet — './poly setup' pulls them in advance")
@@ -120,7 +120,7 @@ def _removable_images() -> list[str]:
     """The images of the polygon that are here and that no container of somebody else uses."""
     removable = []
     for image in [*services.images(services.ALL.values()), docker.HURL_IMAGE, docker.PYTHON_IMAGE, docker.K6_IMAGE, incident.IMAGE]:
-        if not _has_image(image) or image in removable:
+        if not docker.has_image(image) or image in removable:
             continue
         users = docker.lines("ps", "-a", "--filter", f"ancestor={image}", "--format", '{{.Names}}\t{{.Label "com.docker.compose.project"}}')
         others = [name for name, _, project in (user.partition("\t") for user in users) if project != docker.PROJECT]
@@ -129,10 +129,6 @@ def _removable_images() -> list[str]:
         else:
             removable.append(image)
     return removable
-
-
-def _has_image(image: str) -> bool:
-    return bool(docker.lines("images", "-q", image))
 
 
 def _size(images: list[str]) -> str:

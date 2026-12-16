@@ -118,6 +118,9 @@ class Lab:
 
     @property
     def steps(self) -> list[Step]:
+        """At least one: a lab without tests must not look like one whose tests are green."""
+        if not self.description.steps:
+            raise LabError(f"{config.short(self.path)}/lab.yaml has no steps")
         return self.description.steps
 
     @property

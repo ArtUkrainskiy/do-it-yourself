@@ -44,6 +44,11 @@ class Steps(RunnerCase):
         self.assertEqual(sum(HURL in command for command in self.shell.commands), 1)
         self.assertEqual(state.recall("last-check"), f"{LIKES.id} 0")
 
+    def test_tests_that_send_nothing_are_not_green(self):
+        self.shell.on(HURL, out="Executed files:    1\nExecuted requests: 0 (0.0/s)\n")
+        self.assertEqual(check.check(LIKES.id, commit=check.NO), 1)
+        self.assertIn("have sent no request", self.printed())
+
     def test_no_service_no_db(self):
         self.replace(net, "port_busy", lambda port: False)
         self.assertEqual(check.check(LIKES.id), 1)
@@ -198,6 +203,18 @@ class Incident(RunnerCase):
         self.shell.on("inspect -f '{{.Image}}'", out="sha-old\n")
         incident.deploy(GATEWAY_INCIDENT)
         self.assertTrue(self.shell.ran("docker run -d"))
+
+    def test_a_dead_second_copy_is_started_again(self):
+        two = labs.find("incidents/02")
+        incident.copy_code(two)
+        self.shell.on("inspect -f '{{.Image}}'", out="sha-new\n")
+        self.shell.on("ps -q --filter 'name=^sqlpolygon-app-1$'", out="id\n")
+        incident.deploy(two)
+        self.assertTrue(self.shell.ran("--name sqlpolygon-app-2"))
+        self.shell.commands.clear()
+        self.shell.on("ps -q --filter 'name=^sqlpolygon-app-2$'", out="id\n")
+        incident.deploy(two)
+        self.assertFalse(self.shell.ran("docker run -d"))
 
     def test_the_learners_code_is_never_overwritten(self):
         mine = incident.code(GATEWAY_INCIDENT) / "Dockerfile"

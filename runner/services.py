@@ -100,10 +100,15 @@ def start(service: Service) -> None:
 
 
 def start_and_wait(service: Service) -> None:
+    launch(service)
+    wait_healthy(service)
+
+
+def launch(service: Service) -> None:
+    """Starts the container, without waiting until the service works."""
     command = docker.compose([service.name], "up", "-d", service.name)
     if shell.attached(command) != 0:      # attached: the first start pulls an image, the user sees the progress
         raise PolyError(f"{service.name} did not start (docker compose says why above)")
-    wait_healthy(service)
 
 
 def stop(service: Service) -> None:

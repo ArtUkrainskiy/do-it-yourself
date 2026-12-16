@@ -71,6 +71,15 @@ class RealLabs(RunnerCase):
         (self.poly / "social/04-likes/tests/stage1/99-new.hurl").touch()
         self.assertEqual(list(lab_commands.problems_of(labs.Lab(self.poly / "social/04-likes"))), ["99-new.hurl is not in any step of lab.yaml"])
 
+    def test_a_lab_without_steps(self):
+        folder = self.poly / "social" / "01-empty"
+        folder.mkdir(parents=True)
+        for text in ("title: T\n", "title: T\nsteps:\n"):
+            (folder / "lab.yaml").write_text(text)
+            with self.subTest(text), self.assertRaisesRegex(LabError, "no steps"):
+                _ = labs.Lab(folder).steps
+            self.assertTrue(any("no steps" in problem for problem in lab_commands.problems_of(labs.Lab(folder))))
+
     def test_find(self):
         for text in ("social/04-likes", "social/04", "04-likes", "social/04-likes/"):
             self.assertEqual(labs.find(text).id, "social/04-likes")
