@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from support import GATEWAY_INCIDENT, LIKES, RunnerCase, net, services, shell, state
 
 from runner import engines, incident, labs, solution, testing
-from runner.commands import check, infra, watch
+from runner.commands import app, check, infra, watch
 from runner.errors import PolyError
 
 HURL = "orange-opensource/hurl"
@@ -297,6 +297,21 @@ class Release(RunnerCase):
         incident.deploy(self.lab)
         self.assertTrue(self.shell.ran("--name testsaregreen-app-1"))
         self.assertFalse(self.shell.ran("--name testsaregreen-app-2"))
+
+    def test_app_restart_builds_the_edited_release_before_rollout(self):
+        state.remember("lab", self.lab.id)
+        incident.deploy(self.lab)
+        folder = incident.code(self.lab)
+        (folder / "migrations" / "004_revision.sql").write_text("SELECT 1;")
+        self.shell.commands.clear()
+
+        app.restart()
+
+        build = f"docker build -t {incident.IMAGE} {folder}"
+        self.assertIn(build, self.shell.commands)
+        self.assertLess(self.shell.position(build), self.shell.position("DROP DATABASE"))
+        run = next(cmd for cmd in self.shell.commands if "--name testsaregreen-app-2" in cmd)
+        self.assertEqual(run.split()[-1], incident.IMAGE)
 
     def test_a_database_that_is_not_complete_is_not_used(self):
         self.shell.on("SELECT datname", out="incident_04_unfinished\n")

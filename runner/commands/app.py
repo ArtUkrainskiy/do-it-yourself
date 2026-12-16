@@ -31,6 +31,7 @@ def restart() -> None:
     docker.require()
     incident.require_services(lab)
     if incident.is_release(lab):
+        incident.build_service(lab)
         note("production from before the release, then your release next to it; nobody uses the app meanwhile")
         problem = incident.roll_out(lab)
         if problem:

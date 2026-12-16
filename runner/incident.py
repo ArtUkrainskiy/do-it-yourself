@@ -94,11 +94,16 @@ def copy_code(lab: Lab) -> None:
     ok(f"the service's code is yours now: {config.short(code(lab))}")
 
 
+def build_service(lab: Lab) -> str:
+    folder = code(lab)
+    if not (folder / "Dockerfile").exists():
+        raise PolyError(f"no service in {config.short(folder)}: ./poly start {lab.id}")
+    return _build(folder)
+
+
 def deploy(lab: Lab, force: bool = False) -> None:
     """Builds the service and (re)starts it, if the code has changed or it does not run."""
-    if not (code(lab) / "Dockerfile").exists():
-        raise PolyError(f"no service in {config.short(code(lab))}: ./poly start {lab.id}")
-    image = _build(code(lab))
+    image = build_service(lab)
     if is_release(lab):
         _deploy_production(lab)
         return
