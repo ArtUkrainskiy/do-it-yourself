@@ -59,8 +59,8 @@ class FakeShell:
                 self.up.add(service)
             elif "stop" in command or "rm" in command:
                 self.up.discard(service)
-        elif command[:2] == ["docker", "ps"] and "label=com.docker.compose.project=sqlpolygon" in command:
-            out = "".join(f"{service}\tsqlpolygon-{service}-1\n" for service in sorted(self.up))
+        elif command[:2] == ["docker", "ps"] and "label=com.docker.compose.project=testsaregreen" in command:
+            out = "".join(f"{service}\ttestsaregreen-{service}-1\n" for service in sorted(self.up))
         elif command[:2] == ["docker", "inspect"] and "{{.State.Health.Status}}" in command:
             out = "healthy\n"
         elif command[:3] == ["docker", "volume", "ls"]:

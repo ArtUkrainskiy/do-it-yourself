@@ -16,7 +16,7 @@ Tests and you control and inspect it:
          down          answer 503 to everything
     GET  /_mock/mode
     GET  /_mock/pushes?user_id=...   {"delivered": [...], "attempts": N, "rejected": N}
-Every attempt is printed to the container log: `docker logs -f sqlpolygon-push-1`."""
+Every attempt is printed to the container log: `docker logs -f testsaregreen-push-1`."""
 import json, threading, time, datetime as dt
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs

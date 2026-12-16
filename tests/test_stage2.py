@@ -454,7 +454,7 @@ class Uninstall(RunnerCase):
         super().setUp()
         self.shell.on("config --images", out="postgres:17.6\n")
         self.shell.on("docker images -q", out="id\n")
-        self.shell.on("docker volume ls", out="sqlpolygon-pg-data\n")
+        self.shell.on("docker volume ls", out="testsaregreen-pg-data\n")
         self.shell.on("image inspect", out="1000000000\n")
 
     def test_images_of_others_stay(self):

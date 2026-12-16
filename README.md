@@ -23,6 +23,7 @@ git clone https://github.com/ArtUkrainskiy/testsaregreen.git && cd testsaregreen
 ```
 
 `setup` without arguments takes the DB from `POLY_DB` (postgres by default), `setup all` pulls all three.
+`poly` is short for *polygon*, the practice ground; `./poly help` lists all commands.
 You can switch DBs at any time: `./poly start social/01 mysql` pulls the missing image itself.
 
 Then write the service in any language at `http://localhost:8080` (`GET /health` → 200),

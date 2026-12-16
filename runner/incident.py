@@ -14,7 +14,7 @@ from .console import note, ok, say
 from .errors import PolyError
 from .labs import Lab
 
-IMAGE = "sqlpolygon-app"
+IMAGE = "testsaregreen-app"
 MAX_COPIES = 2
 START_WITHIN = 300                   # seconds: the first start fills the database
 LOAD_LIMIT = 120

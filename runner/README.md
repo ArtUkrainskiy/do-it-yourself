@@ -14,7 +14,7 @@ runs the tests and keeps some state in `.poly/`; the heavy work is done by tools
 4. **Look at the state.** All of it is text in `.poly/`, see below. `./poly doctor` checks the machine, `./poly status` the services.
 
 ```
-2026-12-16 04:09:54,873 3019753 DEBUG   poly.shell: $ docker kill -s KILL sqlpolygon-app-1
+2026-12-16 04:09:54,873 3019753 DEBUG   poly.shell: $ docker kill -s KILL testsaregreen-app-1
                         process         module      what
 ```
 

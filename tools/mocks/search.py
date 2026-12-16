@@ -17,7 +17,7 @@ Tests and you control and inspect it:
     GET  /_mock/mode
     GET  /_mock/docs/{id}          {"id", "version", "deleted", "doc", "writes"} or 404 if never written
     GET  /_mock/docs?author=NAME   {"items": [live documents whose doc.author == NAME]}
-Every write is printed to the container log: `docker logs -f sqlpolygon-search-1`."""
+Every write is printed to the container log: `docker logs -f testsaregreen-search-1`."""
 import json, threading, time, datetime as dt
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs

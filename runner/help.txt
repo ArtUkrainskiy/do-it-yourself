@@ -1,4 +1,4 @@
-poly — the testsaregreen runner
+poly — short for polygon, the practice ground: the runner of testsaregreen
 
 Getting started:
   poly start <lab> [postgres|mysql|mongo] [valkey] [redpanda]

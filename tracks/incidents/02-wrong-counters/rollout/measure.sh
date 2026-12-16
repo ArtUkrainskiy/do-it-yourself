@@ -10,7 +10,7 @@ set -euo pipefail
 
 seconds=${1:-12}
 database=rollout
-container=$(docker ps --filter label=com.docker.compose.project=sqlpolygon --filter label=com.docker.compose.service=postgres --format '{{.Names}}')
+container=$(docker ps --filter label=com.docker.compose.project=testsaregreen --filter label=com.docker.compose.service=postgres --format '{{.Names}}')
 [ -n "$container" ] || { echo "PostgreSQL is not running: ./poly db up postgres" >&2; exit 1; }
 
 sql() { docker exec -i "$container" psql -U polygon -d "$1" -v ON_ERROR_STOP=1 -qAt; }

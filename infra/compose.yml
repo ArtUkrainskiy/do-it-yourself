@@ -21,11 +21,11 @@
 #   push      http://127.0.0.1:18090/push       (a mock push gateway, tools/mocks/push.py)
 #   search    http://127.0.0.1:18091/docs       (a mock search cluster, tools/mocks/search.py)
 #
-# Data is kept in named volumes `sqlpolygon-*` (it survives a restart).
+# Data is kept in named volumes `testsaregreen-*` (it survives a restart).
 # Wipe it with `./poly db reset` (drops and recreates the database) or
 # `./poly db down --wipe` (removes the volume).
 
-name: sqlpolygon                     # the old name of the project: the volumes of the learners are called so
+name: testsaregreen
 
 x-limits: &limits
   cpus: "${POLY_DB_CPUS:-2}"
@@ -200,10 +200,10 @@ services:
 
 volumes:
   pg-data:
-    name: sqlpolygon-pg-data
+    name: testsaregreen-pg-data
   mysql-data:
-    name: sqlpolygon-mysql-data
+    name: testsaregreen-mysql-data
   mongo-data:
-    name: sqlpolygon-mongo-data
+    name: testsaregreen-mongo-data
   redpanda-data:
-    name: sqlpolygon-redpanda-data
+    name: testsaregreen-redpanda-data

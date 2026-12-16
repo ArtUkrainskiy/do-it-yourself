@@ -41,11 +41,11 @@ class Service:
 
 
 ALL = {service.name: service for service in (
-    Service("postgres", DB, "POLY_PG_PORT", 15432, "postgresql://polygon:polygon@127.0.0.1:{port}/polygon", "sqlpolygon-pg-data"),
-    Service("mysql", DB, "POLY_MYSQL_PORT", 13306, "mysql://polygon:polygon@127.0.0.1:{port}/polygon", "sqlpolygon-mysql-data"),
-    Service("mongo", DB, "POLY_MONGO_PORT", 17017, "mongodb://127.0.0.1:{port}/polygon?directConnection=true", "sqlpolygon-mongo-data"),
+    Service("postgres", DB, "POLY_PG_PORT", 15432, "postgresql://polygon:polygon@127.0.0.1:{port}/polygon", "testsaregreen-pg-data"),
+    Service("mysql", DB, "POLY_MYSQL_PORT", 13306, "mysql://polygon:polygon@127.0.0.1:{port}/polygon", "testsaregreen-mysql-data"),
+    Service("mongo", DB, "POLY_MONGO_PORT", 17017, "mongodb://127.0.0.1:{port}/polygon?directConnection=true", "testsaregreen-mongo-data"),
     Service("valkey", CACHE, "POLY_VALKEY_PORT", 16379, "redis://127.0.0.1:{port}"),
-    Service("redpanda", QUEUE, "POLY_KAFKA_PORT", 19092, "127.0.0.1:{port}  (Kafka bootstrap server)", "sqlpolygon-redpanda-data"),
+    Service("redpanda", QUEUE, "POLY_KAFKA_PORT", 19092, "127.0.0.1:{port}  (Kafka bootstrap server)", "testsaregreen-redpanda-data"),
     Service("push", MOCK, "POLY_PUSH_PORT", 18090,
             "http://127.0.0.1:{port}/push  (mock push gateway; log: poly mock logs push)"),
     Service("search", MOCK, "POLY_SEARCH_PORT", 18091,

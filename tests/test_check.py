@@ -192,11 +192,11 @@ class Incident(RunnerCase):
 
     def test_the_first_start(self):
         incident.deploy(GATEWAY_INCIDENT)
-        for command in ("docker build", "CREATE DATABASE incident_01", "docker run -d --init --name sqlpolygon-app-1"):
+        for command in ("docker build", "CREATE DATABASE incident_01", "docker run -d --init --name testsaregreen-app-1"):
             self.assertTrue(self.shell.ran(command), command)
 
     def test_the_same_code_is_not_restarted(self):
-        self.shell.on("ps -q --filter 'name=^sqlpolygon-app-1$'", out="id\n")
+        self.shell.on("ps -q --filter 'name=^testsaregreen-app-1$'", out="id\n")
         self.shell.on("inspect -f '{{.Image}}'", out="sha-new\n")
         incident.deploy(GATEWAY_INCIDENT)
         self.assertFalse(self.shell.ran("docker run -d"))
@@ -208,11 +208,11 @@ class Incident(RunnerCase):
         two = labs.find("incidents/02")
         incident.copy_code(two)
         self.shell.on("inspect -f '{{.Image}}'", out="sha-new\n")
-        self.shell.on("ps -q --filter 'name=^sqlpolygon-app-1$'", out="id\n")
+        self.shell.on("ps -q --filter 'name=^testsaregreen-app-1$'", out="id\n")
         incident.deploy(two)
-        self.assertTrue(self.shell.ran("--name sqlpolygon-app-2"))
+        self.assertTrue(self.shell.ran("--name testsaregreen-app-2"))
         self.shell.commands.clear()
-        self.shell.on("ps -q --filter 'name=^sqlpolygon-app-2$'", out="id\n")
+        self.shell.on("ps -q --filter 'name=^testsaregreen-app-2$'", out="id\n")
         incident.deploy(two)
         self.assertFalse(self.shell.ran("docker run -d"))
 
@@ -241,7 +241,7 @@ class Incident(RunnerCase):
     def test_two_copies(self):
         incident.copy_code(labs.find("incidents/02"))
         incident.deploy(labs.find("incidents/02"))
-        self.assertTrue(self.shell.ran("--name sqlpolygon-app-2"))
+        self.assertTrue(self.shell.ran("--name testsaregreen-app-2"))
         self.assertTrue(self.shell.ran("127.0.0.1:18082:8080"))
 
     def test_the_load_generator_is_removed_whatever_happens(self):
