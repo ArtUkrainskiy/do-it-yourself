@@ -7,6 +7,7 @@ import logging
 import os
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Optional
 
@@ -37,8 +38,8 @@ def _facts() -> dict[str, str]:
 
 def current_lab(text: Optional[str] = None) -> labs.Lab:
     """The lab from the command line, else the one `poly start` has remembered."""
-    text = text or recall("lab")
-    if not text:
+    text = recall("lab") if text is None else text
+    if text is None:
         raise PolyError("which lab? Run './poly start <lab>' once, or name it: ./poly check social/01")
     return labs.find(text)
 
@@ -103,6 +104,16 @@ class Import:
 
     def read(self) -> dict:
         return json.loads(self.file.read_text()) if self.file.exists() else {}
+
+    def is_described_by(self, about: Any) -> bool:
+        """Is this the state of this import, begun at least? Its T0 and its fingerprint are what the data means."""
+        if not isinstance(about, dict) or not all(about.get(key) for key in ("t0", "fingerprint", "lab")):
+            return False
+        try:
+            datetime.fromisoformat(about["t0"])
+        except (TypeError, ValueError):
+            return False
+        return about.get("dataset") == f"{self.dataset.scale}:{self.dataset.seed}"
 
     def update(self, **values: Any) -> None:
         with _one_at_a_time():

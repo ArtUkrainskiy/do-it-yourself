@@ -129,6 +129,7 @@ post. Measure before you remove it.
 
 The constraint does not help, and neither does `FOR UPDATE` in B. The data stays right (one of the two is rolled back), the service does not: PostgreSQL looks for deadlocks only after `deadlock_timeout`, a
 second, and everybody else at that post waits behind the two. ✔ Three people who like and unlike one post in 8 connections, 12 s of `pgbench`: B with B 16,770 transactions, B with D **66**.
+Measure it yourself: `tracks/incidents/02-wrong-counters/rollout/measure.sh` (PostgreSQL has to run; it works in a database of its own and removes it).
 
 To change the order of two locks while both versions run, first give them a lock that both take **before** those two:
 

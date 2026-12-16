@@ -47,7 +47,11 @@ class Snapshot:
         names = self.meta["services"].split()
         if unknown := [name for name in names if name not in services.ALL]:
             raise self._damaged(f"meta names a service that does not exist: {' '.join(unknown)}")
-        return [services.ALL[name] for name in names]
+        found = [services.ALL[name] for name in names]
+        kinds = [service.kind for service in found]
+        if kinds not in ([DB], [DB, QUEUE]):
+            raise self._damaged(f"meta names `{' '.join(names)}`, not one DB and at most one queue after it")
+        return found
 
     @property
     def import_states(self) -> list[Path]:
@@ -55,17 +59,26 @@ class Snapshot:
 
     def check(self) -> None:
         """Everything that can be wrong with the files, before the data they replace is touched."""
+        self._check_import()
         for service in self.services:
             if not self.archive(service).exists():
                 raise self._damaged(f"there is no {self.archive(service).name}")
             volumes.check(self.archive(service))
+
+    def _check_import(self) -> None:
+        """The state of the import belongs to the data: the one that meta names, of the DB in the archive."""
+        named, files = self.meta.get("import"), [file.name for file in self.import_states]
+        if files != ([named] if named else []):              # an older poly did not name it, and kept none
+            raise self._damaged(f"meta names the import state {named or '(none)'}, the folder has {' '.join(files) or 'none'}")
         for file in self.import_states:
             try:
-                good = isinstance(json.loads(file.read_text()), dict) and state.Import.from_file(file).engine in services.ALL
-            except ValueError:       # not JSON, or not the name of an import
-                good = False
-            if not good:
-                raise self._damaged(f"{file.name} is not the state of an import")
+                this, about = state.Import.from_file(file), json.loads(file.read_text())
+            except ValueError:       # not the name of an import, or not JSON
+                raise self._damaged(f"{file.name} is not the state of an import") from None
+            if this.engine != self.services[0].name:
+                raise self._damaged(f"{file.name} is the import of {this.engine}, the data is of {self.services[0].name}")
+            if not this.is_described_by(about):
+                raise self._damaged(f"{file.name} does not say what was imported and when")
 
     def _damaged(self, why: str) -> PolyError:
         return PolyError(f"snapshot {self.name} is damaged: {why}")
@@ -98,7 +111,7 @@ def remove(name: str) -> None:
 
 def _named(name: Optional[str]) -> Snapshot:
     """The default name says what is inside: theme-lab-scale-seed-engine[-broker] of the last import."""
-    if name:
+    if name is not None:             # "" is a mistake (an empty variable of a script), not "the default one"
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
             raise PolyError(f"a snapshot name is letters, digits, '.', '_', '-' (got: {name})")
         return Snapshot(name)
@@ -122,6 +135,8 @@ def save(name: Optional[str]) -> None:
     this = state.imported(engine)
     if not this:
         raise PolyError(f"no import state for {engine.name}: snapshot what ./poly import has loaded")
+    if not this.is_described_by(this.read()):
+        raise PolyError(f"the import into {engine.name} has loaded nothing yet: ./poly import <lab>")
     copied = [engine, *([broker] if broker else [])]               # the positions of the consumers have to match the DB
     snapshot.folder.parent.mkdir(parents=True, exist_ok=True)
     _require_room(copied, snapshot.folder.parent)
@@ -200,13 +215,16 @@ def restore(name: Optional[str]) -> None:
     _unpack(snapshot)                                              # until here the old data is whole
     with shell.uninterrupted():                                    # Ctrl+C waits until the data, its state and the cache agree
         _replace(snapshot)
-        _flush_cache()
+        cache_problem = _flush_cache()
         _launch(snapshot.services)
     for service in snapshot.services:
         services.wait_healthy(service)
     if has_postgres and (incidents or _incident_databases()):
         warn("the databases of the incidents are in the same volume: they are as they were when the snapshot was saved, too "
              "(a fresh one: ./poly app reset)")
+    if cache_problem:
+        raise PolyError(f"{snapshot.name} is restored, but the cache is not empty and does not match the data: "
+                        f"./poly cache reset, then restore again if you want to compare load runs\n{cache_problem}")
     ok(f"restored {snapshot.name} — restart your service (its in-memory state does not match the data any more)")
 
 
@@ -217,15 +235,19 @@ def _pull_images(of: list[Service]) -> None:
             raise PolyError(f"cannot pull {image} (see above); nothing was changed")
 
 
-def _flush_cache() -> None:
+def _flush_cache() -> Optional[str]:
+    """Returns what went wrong: the DB still has to start."""
     cache = services.running(CACHE)
     if not cache:
-        return
+        return None
     try:
         infra.flush(cache)
         note(f"cache {cache.name} flushed: it does not match the restored data")
-    except PolyError as e:           # the DB still has to start
-        warn(f"{e}\nThe cache does not match the restored data: ./poly cache reset")
+        return None
+    except PolyError as e:
+        for service in services.of_kind(DB):         # a load with the old cache is not a run from this snapshot
+            state.restored_mark(service.name).unlink(missing_ok=True)
+        return str(e)
 
 
 def _unpack(snapshot: Snapshot) -> None:

@@ -252,6 +252,64 @@ class Snapshots(RunnerCase):
             for file, content in saved.items():
                 file.write_text(content)
 
+    def test_the_import_state_belongs_to_the_data(self):
+        snapshot.save("x")
+        folder, name = snapshot.Snapshot("x").folder, self.this.file.name
+        meta, about = (folder / "meta").read_text(), (folder / name).read_text()
+
+        def lost():
+            (folder / name).unlink()
+
+        def empty():
+            (folder / name).write_text("{}")
+
+        def of_another_dataset():
+            (folder / name).write_text(about.replace("s:1", "m:1"))
+
+        def of_mysql():
+            other = name.replace("postgres", "mysql")
+            (folder / name).rename(folder / other)
+            (folder / "meta").write_text(meta.replace(name, other))
+
+        def one_service_twice():
+            (folder / "meta").write_text(meta.replace("services=postgres", "services=postgres postgres"))
+
+        for damage in (lost, empty, of_another_dataset, of_mysql, one_service_twice):
+            self.steps.clear()
+            damage()
+            with self.subTest(damage.__name__), self.assertRaisesRegex(PolyError, "damaged"):
+                snapshot.restore("x")
+            self.assertNotIn("unpack", [step for step, _ in self.steps])
+            for file in folder.glob("*.json"):
+                file.unlink()
+            (folder / name).write_text(about)
+            (folder / "meta").write_text(meta)
+        snapshot.restore("x")
+
+    def test_an_import_that_has_not_begun_is_not_saved(self):
+        state.write_json(self.this.file, {"volume": "created-1"})
+        with self.assertRaisesRegex(PolyError, "nothing yet"):
+            snapshot.save("x")
+
+    def test_an_empty_name_is_not_the_default_one(self):
+        snapshot.save(None)
+        for command in (snapshot.remove, snapshot.restore, snapshot.save):
+            with self.assertRaisesRegex(PolyError, "a snapshot name is"):
+                command("")
+        self.assertTrue(snapshot.Snapshot("social-02-s-1-postgres").folder.exists())
+        with self.assertRaisesRegex(PolyError, "no run"):
+            load.report("")
+
+    def test_a_cache_that_is_not_flushed_fails_the_restore(self):
+        self.shell.up.add("valkey")
+        snapshot.save("x")
+        self.shell.on("flushall", code=1, err="busy")
+        with self.assertRaisesRegex(PolyError, "the cache is not empty"):
+            snapshot.restore("x")
+        self.assertEqual(self.shell.up, {"postgres", "valkey"})
+        self.assertIsNone(state.restored_snapshot(POSTGRES))       # report --compare will say so
+        self.assertEqual(state.imported(POSTGRES), self.this)
+
     def test_the_mark_of_a_volume_that_is_gone(self):
         state.mark_restored(POSTGRES, "x")
         self.assertEqual(state.restored_snapshot(POSTGRES), "x")
@@ -300,7 +358,7 @@ class Load(RunnerCase):
         self.assertTrue(self.shell.ran("report.py"))
         self.assertEqual(self.this.read()["touched"], "load")
         command = next(line for line in self.shell.commands if "load/stage2.js" in line)
-        for limit in ("--memory 384m", "--memory-swap 384m", "--cpus 0.5", "MAX_VUS=50", "T0=2026-01-01T00:00:00Z"):
+        for limit in ("--memory 384m", "--memory-swap 384m", "--cpus 0.5", "MAX_VUS=50", "T0=2026-01-01T00:00:00+00:00"):
             self.assertIn(limit, command)
 
     def test_the_run_says_which_snapshot_it_started_from(self):

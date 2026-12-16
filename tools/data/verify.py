@@ -369,7 +369,7 @@ class Verify:
             b = self.get(f"{path}{sep}limit=100" + (f"&cursor={quote(str(cur), safe='')}" if cur else ""), viewer)
             if b is None: return None
             page = self.items(b, url(path, self.nm(viewer)))
-            if page is None: return None
+            if page is None or not self.has(b, ["next_cursor"], url(path, self.nm(viewer))): return None
             items += page; cur = b.get("next_cursor")
             if not cur: return items, True
             if not self.r.ok(str(cur) not in seen, url(path, self.nm(viewer)), f"the same next_cursor again, the list never ends: {short(cur)}"): return None
@@ -377,6 +377,10 @@ class Verify:
             if not page: self.r.ok(False, url(path, self.nm(viewer)), "an empty page with a next_cursor"); return None
         return items, False
 
+    def has(self, x, keys, where):
+        """Fields that may be null have to be there all the same."""
+        lack = [k for k in keys if k not in x]
+        return self.r.ok(not lack, where, f"no field {', '.join(lack)}: {short(x)}")
     def new(self, key_user, t):
         """written after the import: allowed when something has written"""
         if not self.d.touched or moment(t) is None: return False
@@ -434,24 +438,25 @@ class Verify:
         if not self.ranking(nums, truth, k, where, num) and any(type(n) is not int for _, n in nums): return
         wrong = [(a, b) for a, b in zip(nums, nums[1:]) if a[1] == b[1] and plain(a[0]) and plain(b[0]) and plain(a[0]) > plain(b[0])]
         self.r.ok(not wrong, where, f"equal {num} are not sorted by {key}, e.g. {short(wrong[:1])}")
+        last, shown = nums[-1][1] if nums else 0, {t for t, _ in nums}
+        ends = [plain(t) for t, n in nums if n == last and plain(t)]
+        if len(nums) == k and ends:      # of the equal ones at the end the first by name; truth is a lower bound after a load: still right
+            lost = [t for t, n in truth.items() if n == last and t not in shown and plain(t) and plain(t) < max(ends)]
+            self.r.ok(not lost, where, f"{short(lost[:1])} has as many {num} as the last one and comes before {short(max(ends))}, but is not there")
         if self.d.touched:
             bad = [(t, n, truth[t]) for t, n in nums if n < truth[t]]
             return self.r.ok(not bad, where, f"{num} of {short(bad[0][0]) if bad else ''}: got {bad[0][1] if bad else ''}, expected at least {bad[0][2] if bad else ''}")
         bad = [(t, n, truth[t]) for t, n in nums if n != truth[t]]
         self.r.ok(not bad, where, f"{num} of {short(bad[0][0]) if bad else ''}: got {bad[0][1] if bad else ''}, expected {bad[0][2] if bad else ''}")
         self.r.eq([n for _, n in nums], [n for _, n in truth.most_common(k) if n > 0], where, f"the top {k} by {num}")
-        if len(nums) == k and plain(nums[-1][0]):                # of the equal ones at the end, the first by name
-            shown, (end, last) = {t for t, _ in nums}, nums[-1]
-            lost = [t for t, n in truth.items() if n == last and t not in shown and plain(t) and plain(t) < plain(end)]
-            self.r.ok(not lost, where, f"{short(lost[:1])} has as many {num} as the last one, {short(end)}, and comes before it")
 
     def shape(self, x, viewer, where):
         """a post the dataset does not know (written after the import): its content is unknown, its fields are not"""
         a = x.get("author")
-        good = {"id": isinstance(x.get("id"), str), "author": isinstance(a, dict) and isinstance(a.get("username"), str), "text": isinstance(x.get("text"), str),
+        good = {"id": isinstance(x.get("id"), str), "author": isinstance(a, dict) and all(isinstance(a.get(k), str) for k in ("username", "display_name")), "text": isinstance(x.get("text"), str),
                 "hashtags": isinstance(x.get("hashtags"), list), "media": isinstance(x.get("media"), list),
                 "created_at": moment(x.get("created_at")) is not None,
-                "edited_at": x.get("edited_at") is None or moment(x["edited_at"]) is not None}
+                "edited_at": "edited_at" in x and (x["edited_at"] is None or moment(x["edited_at"]) is not None)}
         if self.d.lab >= 4: good["liked_by_me"] = type(x.get("liked_by_me")) is bool and (viewer is not None or not x["liked_by_me"])
         if self.d.lab >= 4: good.update({k: type(x.get(k)) is int and x[k] >= 0 for k in ("like_count", "comment_count")})
         bad = [k for k, v in good.items() if not v]
@@ -467,6 +472,7 @@ class Verify:
         if isinstance(got["author"], dict): got["author"] = {k: got["author"].get(k) for k in ("username", "display_name")}
         if isinstance(got["media"], list): got["media"] = [{k: m.get(k) for k in ("kind", "url", "width", "height", "duration_ms", "alt")} for m in got["media"]]
         where = f"{where}\npost {x['id']}"
+        self.has(x, want, where)
         for k in want: self.r.eq(got[k], want[k], where, k)
         if d.lab >= 4:
             self.count(x.get("like_count"), d.likes_n[x["id"]], where, "like_count", d.gone_likes_n[x["id"]])
@@ -484,11 +490,14 @@ class Verify:
         else: items = digest
         total = len(items)
         if not self.in_order([(x.get("id"), x.get("created_at")) for x in items], where): return None
-        out = [x["id"] for x in items if since and moment(x["created_at"]) < moment(since) or until and moment(x["created_at"]) > moment(until)]
+        out = [x["id"] for x in items if since and moment(x["created_at"]) < moment(since) or until and moment(x["created_at"]) >= moment(until)]      # [since, until)
         self.r.ok(not out, where, f"{len(out)} posts from outside the period, e.g. {short(out[:1])}")
         fresh = [x["id"] not in d.P and self.new((x.get("author") or {}).get("username"), x["created_at"]) for x in items]
         new = [x for x, f in zip(items, fresh) if f]
-        for x in new[:100]: self.shape(x, viewer, where)
+        for x in new: self.shape(x, viewer, where)
+        known = [(x["id"], d.by_name.get((x.get("author") or {}).get("username"))) for x in new]
+        closed = [pid for pid, a in known if a is not None and not d.visible(a, viewer) and not d.unsure(a, viewer)]
+        self.r.ok(not closed, where, f"{len(closed)} new posts of authors the viewer may not see, e.g. {short(closed[:1])}")
         if fits:
             alien = [x["id"] for x in new if not fits(x)]
             self.r.ok(not alien, where, f"{len(alien)} new posts that do not fit the request, e.g. {short(alien[:1])}")
@@ -498,7 +507,7 @@ class Verify:
         want = [(pid, d.at(t)) for t, pid in want if d.visible(d.P[pid][0], viewer) and not unsure(pid)]
         got = [(x.get("id"), x.get("created_at")) for x in items]
         if items or whole or not total: self.same(got, want, whole, where)
-        for x in items[:100]: self.post(x, viewer, where)
+        for x in items: self.post(x, viewer, where)
         return total if whole else None
 
     # lab 02
@@ -509,6 +518,7 @@ class Verify:
             if not d.active[i]: self.get(path, status=404); continue
             b = self.get(path)
             if b is None: continue
+            self.has(b, ["bio", "birth_date", "country", "languages", "interests"], url(path))
             got = {k: b.get(k) for k in ("id", "username", "email", "display_name", "bio", "birth_date", "created_at", "updated_at")}
             for k in got: self.r.eq(got[k], d.at(u[k]) if k.endswith("_at") else u[k], url(path), k)
             code = lambda x, k: x.get(k) if isinstance(x, dict) else x
@@ -604,6 +614,9 @@ class Verify:
         items, whole = w
         got = [(x.get("username"), x.get(field)) for x in items]
         if not self.in_order(got, url(path, self.nm(viewer)), by_key=True): return None
+        self.r.ok(all(isinstance(x.get("display_name"), str) for x in items), url(path, self.nm(viewer)), "a user without a display_name")
+        hidden = [name for name, _ in got if name in d.by_name and d.hidden(d.by_name[name], viewer)]
+        self.r.ok(not hidden, url(path, self.nm(viewer)), f"{len(hidden)} users who are deleted or hidden from the viewer, e.g. {short(hidden[:1])}")
         got = [(name, t) for name, t in got if not self.new(name, t)]
         want = [(d.name[u], d.at(t)) for t, u in sorted(want, reverse=True) if not d.hidden(u, viewer)]
         self.same(got, want, whole, url(path, self.nm(viewer)), may_miss=may_miss)
@@ -702,11 +715,16 @@ class Verify:
                 # nothing written after the import falls into these periods, but a like in them may have been taken back
                 gone = lambda pid: d.gone_likes_n[pid] if d.touched else 0
                 see = [(pid, n) for pid, n in c.most_common(1500) if d.visible(d.P[pid][0], v)]
-                self.ranking(nums, {pid: n - gone(pid) for pid, n in see if not d.unsure(d.P[pid][0], v)}, 50, w, "likes")
+                least = {pid: n - gone(pid) for pid, n in see if not d.unsure(d.P[pid][0], v)}
+                self.ranking(nums, least, 50, w, "likes")
                 if any(type(n) is not int for _, n in nums): continue
                 when = [moment(x["post"].get("created_at")) or () for x in got]
                 wrong = [(a[0], b[0]) for a, b, s, t in zip(nums, nums[1:], when, when[1:]) if a[1] == b[1] and s < t]
                 self.r.ok(not wrong, w, f"equal likes are not sorted by the time of the post, e.g. {short(wrong[:1])}")
+                if len(nums) == 50 and when[-1]:     # of the equal ones at the end, the latest posts
+                    shown = {pid for pid, _ in nums}
+                    lost = [pid for pid, n in least.items() if n == nums[-1][1] and pid not in shown and moment(d.at(d.P[pid][1])) > when[-1]]
+                    self.r.ok(not lost, w, f"{short(lost[:1])} has as many likes as the last post and is newer, but is not there")
                 self.r.ok(not [1 for pid, _ in nums if pid in d.P and not d.visible(d.P[pid][0], v) and not d.unsure(d.P[pid][0], v)], w, "a post the viewer may not see")
                 bad = [(pid, n) for pid, n in nums if not c[pid] - gone(pid) <= n <= c[pid]]
                 self.r.ok(not bad, w, f"likes of a post: got {short(bad[:1])}, expected {c[bad[0][0]] if bad else ''}")
@@ -715,14 +733,23 @@ class Verify:
         d = self.d; a = d.uid[c["author_id"]]; gone = c["deleted_at"] is not None or not d.active[a]
         want = {"post_id": c["post_id"], "thread_id": c["thread_id"], "text": None if gone else c["text"], "created_at": d.at(c["created_at"]), "deleted": gone}
         where = f"{where}\ncomment {c['id']}"
+        self.has(x, [*want, "author", "reply_to"], where)
         for k in want: self.r.eq(x.get(k), want[k], where, k)
         self.r.eq((x.get("author") or {}).get("username"), None if gone else d.name[a], where, "author")
         if replies is not None: self.count(x.get("reply_count"), replies, where, "reply_count")
         if c["thread_id"]: self.r.eq((x.get("reply_to") or {}).get("username"), reply_to, where, "reply_to")
     def new_comments(self, items, pid, thread, where):
-        bad = [x for x in items if x.get("post_id") != pid or x.get("thread_id") != thread or type(x.get("deleted")) is not bool
-               or not x["deleted"] and not (isinstance(x.get("text"), str) and isinstance((x.get("author") or {}).get("username"), str))]
-        self.r.ok(not bad, where, f"{len(bad)} new comments of another post or thread, or without their fields, e.g. {short(bad[:1])}")
+        """Comments the dataset does not know. A deleted one is shown only as a placeholder: it has replies, no text, no author."""
+        def good(x):
+            if x.get("post_id") != pid or x.get("thread_id") != thread or type(x.get("deleted")) is not bool: return False
+            if thread is None and type(x.get("reply_count")) is not int: return False
+            if x["deleted"]: return thread is None and x["reply_count"] > 0 and x["text"] is None and x["author"] is None
+            a = d.by_name.get(x["author"]["username"])
+            return isinstance(x["text"], str) and isinstance(x["author"]["username"], str) and (a is None or bool(d.active[a]))
+        d = self.d; keys = ["id", "author", "text", "reply_to", "created_at", "deleted"]
+        if not all([self.has(x, keys, where) for x in items]): return
+        bad = [x for x in items if not (x["deleted"] is True or isinstance(x["author"], dict)) or not good(x)]
+        self.r.ok(not bad, where, f"{len(bad)} new comments of another post or thread, or with wrong fields, e.g. {short(bad[:1])}")
     def check_comments(self):
         d = self.d
         for pid in d.walk_comments:

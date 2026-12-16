@@ -82,11 +82,12 @@ class Verify(unittest.TestCase):
         for t in (None, "soon", 5, OLD): self.assertFalse(v.new("ann", t), t)
 
     # What does not depend on the data is checked in new items too
-    def feed(self, *new, fits=None, until=None, cursor=None, touched=True, path="/feed"):
+    def feed(self, *new, fits=None, until=None, cursor=None, touched=True, path="/feed", visible=None, drop=None):
         """The wrong answers when the feed is these new posts and the right old ones."""
-        d = data(touched); want = [(OLD, p) for p in d.P]
+        d = data(touched); want = [(OLD, p) for p in d.P]; d.visible = visible or d.visible
+        old = [{k: v for k, v in post(d, p).items() if k != drop} for p in d.P]
         def check(v): v.posts(path, want, pages=5, fits=fits, until=until)
-        api = types.SimpleNamespace(n=0, dead=0, last="", get=lambda path, viewer=None: (200, {"items": [*new, *(post(d, p) for p in d.P)], "next_cursor": cursor}))
+        api = types.SimpleNamespace(n=0, dead=0, last="", get=lambda path, viewer=None: (200, {"items": [*new, *old], "next_cursor": cursor}))
         r = verify.Report(api)
         with contextlib.redirect_stdout(io.StringIO()): r.group("feed", lambda: check(verify.Verify(d, api, r)))
         return r.bad
@@ -105,6 +106,33 @@ class Verify(unittest.TestCase):
         for field in ("liked_by_me", "text", "author", "hashtags", "media", "like_count", "created_at", "id"):
             x = self.fresh(); del x[field]
             with self.subTest(field): self.assertNotEqual(self.feed(x), [])
+    def test_the_hundred_and_first_new_post(self):
+        many = [self.fresh(id=f"n{i}") for i in range(101)]
+        self.assertEqual(self.feed(*many), []); del many[-1]["liked_by_me"]; self.assertNotEqual(self.feed(*many), [])
+    def test_null_is_not_the_same_as_no_field(self):
+        x = self.fresh(); del x["edited_at"]
+        self.assertNotEqual(self.feed(x), []); self.assertNotEqual(self.feed(drop="edited_at"), [])
+    def test_new_post_at_the_end_of_the_period(self):        # [from, to)
+        self.assertNotEqual(self.feed(self.fresh(created_at=END), until=END), [])
+    def test_new_post_of_a_hidden_author(self):
+        seen = lambda a, v: seen.n > 0
+        seen.n = 1; self.assertEqual(self.feed(self.fresh(), visible=seen), [])
+        d = data(True); d.visible = lambda a, v: False; d.P, d.unsure = {}, lambda a, v: False
+        api = types.SimpleNamespace(n=0, dead=0, last="", get=lambda path, viewer=None: (200, {"items": [self.fresh()], "next_cursor": None})); r = verify.Report(api)
+        with contextlib.redirect_stdout(io.StringIO()): r.group("feed", lambda: verify.Verify(d, api, r).posts("/feed", []))
+        self.assertTrue(any("may not see" in x for x in r.bad), r.bad)
+    def test_new_comments(self):
+        right = {"id": "c", "post_id": "p0", "thread_id": None, "author": {"username": "ann"}, "text": "hi", "reply_to": None, "created_at": NEW, "deleted": False, "reply_count": 0}
+        gone = {**right, "deleted": True, "text": None, "author": None, "reply_count": 2}
+        def bad(x, thread=None):
+            d = data(True); d.active = [True]; api = types.SimpleNamespace(n=0, dead=0, last=""); r = verify.Report(api)
+            with contextlib.redirect_stdout(io.StringIO()): r.group("c", lambda: verify.Verify(d, api, r).new_comments([x], "p0", thread, "x"))
+            return r.bad
+        for x in (right, gone): self.assertEqual(bad(x), [])
+        for x in ({**gone, "text": "still here"}, {**gone, "author": right["author"]}, {**gone, "reply_count": 0}, {**right, "post_id": "p1"}, {**right, "text": None},
+                  {**right, "author": None}, {k: v for k, v in right.items() if k != "reply_to"}):
+            with self.subTest(x): self.assertNotEqual(bad(x), [])
+        self.assertNotEqual(bad({**gone, "thread_id": "t"}, "t"), [])                  # a deleted reply is not listed
     def test_a_list_that_never_ends(self):
         self.assertTrue(any("same next_cursor" in str(x) for x in self.feed(self.fresh(), cursor="c")))
     def test_filters_of_a_search(self):
@@ -119,6 +147,7 @@ class Verify(unittest.TestCase):
                 r.group("top", lambda: v.top({"items": [{"tag": t, "n": 5} for t in names]}, "tag", "n", collections.Counter(truth), k, "x"))
             return r.bad
         self.assertEqual(check("ab"), []); self.assertNotEqual(check("ba"), []); self.assertNotEqual(check("ba", touched=True), [])
+        self.assertNotEqual(check("ac", touched=True), [])
         self.assertNotEqual(check("ac"), [])                                             # b was left out
         self.assertEqual(check(["b_", "bä"], {"b_": 5, "bä": 5}), []); self.assertEqual(check(["bä", "b_"], {"b_": 5, "bä": 5}), [])      # a matter of the collation
     def test_timestamps_of_any_precision(self):

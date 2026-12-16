@@ -263,6 +263,6 @@ def report(name: Optional[str], compare: Optional[str] = None) -> None:
         for run in runs.all_runs():
             say(f"{run.folder.parent.name:<12} {run.name:<16} {run.meta.get('engine') or '':<9} {run.meta.get('label') or ''}")
         return
-    run = runs.find(name) if name else runs.last()
+    run = runs.find(name) if name is not None else runs.last()
     run.report(runs.find(compare) if compare is not None else None)
     note(f"saved in {config.short(run.folder)}")
