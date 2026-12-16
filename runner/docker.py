@@ -66,17 +66,19 @@ def exec_in(service: str, *command: str, interactive: bool = False) -> list[str]
 # ── one-off containers ──
 def tool(image: str, *command: str, mounts: Optional[Mapping[str, Union[Path, str]]] = None,
          env: Optional[Mapping[str, object]] = None, name: Optional[str] = None,
-         memory: Optional[str] = None, cpus: Optional[str] = None, reach_host: bool = False, as_me: bool = False) -> list[str]:
+         memory: Optional[str] = None, cpus: Optional[str] = None, reach_host: bool = False, as_me: bool = False,
+         detached: bool = False) -> list[str]:
     """The command line of a container that does one thing and is gone.
 
     mounts      {"/path/inside[:ro]": a path outside, or the name of a volume}
     reach_host  it talks to the learner's service on this machine (use container_url for the address)
     as_me       the files it writes belong to the user, not to root
+    detached    it runs while we do something else; it stays when it has finished: `docker wait`, `docker logs`, `docker rm`
     memory      the limit; swap is not allowed on top of it, so a greedy tool dies instead of the machine"""
     # Ctrl+C has to stop it, whatever runs inside: --init passes the signal on, the variable makes it reach the whole group
     # (a bash that waits for its tar would ignore it)
     # By its name shell.py removes it, should it live longer than we do.
-    line = ["docker", "run", "--rm", "--init", "-e", "TINI_KILL_PROCESS_GROUP=1", "--name", name or f"poly-tool-{uuid.uuid4().hex[:8]}"]
+    line = ["docker", "run", "-d" if detached else "--rm", "--init", "-e", "TINI_KILL_PROCESS_GROUP=1", "--name", name or f"poly-tool-{uuid.uuid4().hex[:8]}"]
     if reach_host:
         line += ["--network", "host"] if on_linux() else ["--add-host", "host.docker.internal:host-gateway"]
     if as_me:

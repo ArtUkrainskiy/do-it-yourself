@@ -277,6 +277,70 @@ class Incident(RunnerCase):
         self.assertNotIn("pages", outcome.output)
 
 
+class Release(RunnerCase):
+    """An incident with two versions: production and the learner's release."""
+
+    def setUp(self):
+        super().setUp()
+        self.lab = labs.find("incidents/04")
+        self.shell.up = {"postgres"}
+        self.replace(net, "port_busy", lambda port: False)
+        self.replace(incident.time, "sleep", lambda seconds: None)
+        self.shell.on("image inspect", out="sha\n")
+        self.shell.on("config --images", out="postgres:17.6\n")
+        self.shell.on("docker wait", out="0\n")
+        self.shell.on("docker logs poly-k6", out="720 requests, 0 failed\n")
+        self.shell.on("SELECT datname", out="incident_04\nincident_04_before\n")
+        incident.copy_code(self.lab)
+
+    def test_only_production_is_started(self):
+        incident.deploy(self.lab)
+        self.assertTrue(self.shell.ran("--name testsaregreen-app-1"))
+        self.assertFalse(self.shell.ran("--name testsaregreen-app-2"))
+
+    def test_a_database_that_is_not_complete_is_not_used(self):
+        self.shell.on("SELECT datname", out="incident_04_unfinished\n")
+        incident.deploy(self.lab)
+        self.assertLess(self.shell.position("DROP DATABASE IF EXISTS incident_04_unfinished"), self.shell.position("RENAME TO incident_04_before"))
+        self.assertLess(self.shell.position("RENAME TO incident_04_before"), self.shell.position("TEMPLATE incident_04_before"))
+
+    def test_every_rollout_begins_with_the_data_from_before(self):
+        self.assertEqual(incident.roll_out(self.lab), "")
+        order = ["DROP DATABASE IF EXISTS incident_04 ", "TEMPLATE incident_04_before", "--name testsaregreen-app-1", "--name testsaregreen-app-2"]
+        places = [self.shell.position(text) for text in order]
+        self.assertEqual(places, sorted(places))
+
+    def test_a_release_that_does_not_come_up(self):
+        self.replace(net, "healthy", lambda url, **_: not url.endswith(":18082"))
+        self.shell.on("docker logs --tail", out="syntax error in 003\n")
+        self.assertIn("syntax error in 003", incident.roll_out(self.lab))
+        result = incident.load(self.lab, "check")
+        self.assertFalse(result.ok)
+        self.assertIn("syntax error in 003", result.err)
+
+    def test_the_load(self):
+        self.assertTrue(incident.load(self.lab, "check").ok)
+        places = [self.shell.position(text) for text in ("--name poly-k6", f"--name {incident.ANALYST}", "--name testsaregreen-app-2", "docker wait poly-k6")]
+        self.assertEqual(places, sorted(places))
+
+    def test_the_report_must_not_be_cut_off(self):
+        self.shell.on(f"docker wait {incident.ANALYST}", out="2\n")
+        self.shell.on(f"docker logs {incident.ANALYST}", err="terminating connection\n")
+        result = incident.load(self.lab, "check")
+        self.assertFalse(result.ok)
+        self.assertIn("the report of the analysts was cut off: terminating connection", result.err)
+        self.assertTrue(incident.load(self.lab, "reproduce").ok)           # it only shows what happens
+
+    def test_everything_is_removed_whatever_happens(self):
+        def interrupted():
+            raise KeyboardInterrupt
+        self.shell.on("docker wait", do=interrupted)
+        with self.assertRaises(KeyboardInterrupt):
+            incident.load(self.lab, "check")
+        self.assertIn("docker rm -f poly-k6", self.shell.commands[-2])
+        self.assertIn(incident.ANALYST, self.shell.commands[-1])
+
+
 class Services(RunnerCase):
     def test_one_db_at_a_time(self):
         self.shell.up = {"mysql", "push"}

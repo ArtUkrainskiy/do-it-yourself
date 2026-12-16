@@ -9,9 +9,10 @@
 | 01 | [The app froze](01-slow-gateway/) | "Nothing opens, not even profiles" |
 | 02 | [The numbers do not add up](02-wrong-counters/) | "19 likes, and 71 people in the list" |
 | 03 | [The feed is slow since Monday](03-slow-feed/) | "On staging everything answers in 10 ms" |
+| 04 | [A migration stopped the service](04-stopped-by-a-migration/) | "It adds one column. On staging it takes 2 ms" |
 
-More are planned: deadlocks, duplicate
-pushes, a migration that stopped the service. They are independent: take them in any order.
+More are planned: a table that grows for no reason, deadlocks, duplicate
+pushes. They are independent: take them in any order.
 
 ## How it works
 
@@ -35,7 +36,7 @@ walkthrough is worth more when you can compare.
   incident back (your code stays).
 - The service has a database of its own: data you have imported for the other labs is not touched. It uses the port of your
   own service (8080): stop yours first. Some incidents run two copies of the service, the second one on 18082
-  (`POLY_APP2_PORT`).
+  (`POLY_APP2_PORT`). In 04 the first copy is the version in production and the second one your release.
 - The checks look at behaviour only. Several repairs are right; some that make the symptom go away are not, and the checks
   know the common ones.
 - `solutions/` is not part of this repository. `git init` there, commit the service as you got it, and you will see your

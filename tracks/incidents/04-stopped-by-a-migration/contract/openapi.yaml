@@ -1,0 +1,73 @@
+openapi: 3.1.0
+info:
+  title: Kadr API — incident 04
+  version: 2.4.0
+  description: |
+    A small part of Kadr: users, posts, likes, comments. Version 2.3 is in production. Version 2.4 adds `GET /posts/active` and the
+    field `last_activity_at` of a post; the rest is the same.
+
+    `X-Viewer` carries the username of the caller. Errors: `{"error": {"code", "message"}}` — 401 `unauthorized`,
+    404 `not_found`, 409 `conflict`, 422 `validation`.
+
+    ## The release
+
+    2.4 starts next to 2.3, on the same database, on a working day. It answers `GET /health` when it is ready for people; from then on a person may come to
+    either version.
+
+    - Nobody notices: no errors, in either version, and 99% of the answers within a second.
+    - Other people use the database too. Their transactions may be long, and nobody cuts them off.
+    - What was done through one version is there in the other one. A few seconds of delay are fine.
+
+    ## `last_activity_at`
+
+    The time of the last comment on a post; without comments, the time of the post itself. This holds for **every** post: from before
+    the release, from 2.4, and from 2.3 while both run. Likes do not change it.
+servers:
+  - { url: "http://localhost:8080", description: "2.3" }
+  - { url: "http://localhost:18082", description: "2.4" }
+paths:
+  /health:
+    get: { responses: { "200": { description: the version is ready for people } } }
+  /users:
+    post:
+      description: "`{username, display_name}` → 201 `{id, username, display_name}`; a taken username → 409."
+      responses: { "201": { description: created }, "409": { description: taken }, "422": { description: invalid } }
+  /users/{username}:
+    parameters:
+      - { name: username, in: path, required: true, schema: { type: string } }
+    get:
+      description: "`id`, `username`, `display_name`."
+      responses: { "200": { description: OK }, "404": { description: unknown } }
+  /users/{username}/posts:
+    parameters:
+      - { name: username, in: path, required: true, schema: { type: string } }
+    get:
+      description: "`{items}` — the latest 20 posts, newest first."
+      responses: { "200": { description: OK }, "404": { description: unknown } }
+  /posts:
+    post:
+      description: "`{text}` (X-Viewer required) → 201, the post: `id`, `author`, `text`, `like_count`, `comment_count`, `created_at`; from 2.4 on also `last_activity_at`."
+      responses: { "201": { description: created }, "401": { description: no viewer }, "422": { description: invalid } }
+  /posts/active:
+    get:
+      description: "New in 2.4. `{items}` — the 20 posts with the latest `last_activity_at`, the latest first."
+      responses: { "200": { description: OK } }
+  /posts/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get: { responses: { "200": { description: the post }, "404": { description: unknown } } }
+  /posts/{id}/likes:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      description: "X-Viewer required. 201 — liked now, 200 — was already liked; `{like_count}`."
+      responses: { "201": { description: liked }, "200": { description: already }, "401": { description: no viewer }, "404": { description: unknown } }
+  /posts/{id}/comments:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      description: "`{text}` (X-Viewer required) → 201 `{id, author, text, created_at}`."
+      responses: { "201": { description: created }, "401": { description: no viewer }, "404": { description: unknown }, "422": { description: invalid } }
+    get:
+      description: "`{items}`, oldest first. At most 1,000."
+      responses: { "200": { description: OK }, "404": { description: unknown } }

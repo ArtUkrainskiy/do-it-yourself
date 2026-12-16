@@ -96,7 +96,7 @@ slow statement on a dashboard and the slow call in a trace; `EXPLAIN` comes last
 | Theme | Level | Status |
 |---|---|---|
 | [Kadr social network](tracks/social/) | from simple to medium | labs 01–08 ready (stage 1: correctness); stage 2 (volume and load) for 02, 03, 04 |
-| [Incidents](tracks/incidents/) | medium | a ready-made service to repair, no other lab needed: 01 an external call froze the app, 02 counters drift under load, 03 the feed is slow after a release |
+| [Incidents](tracks/incidents/) | medium | a ready-made service to repair, no other lab needed: 01 an external call froze the app, 02 counters drift under load, 03 the feed is slow after a release, 04 a migration stopped the service |
 | Ticket booking | from medium to hard | later |
 | Marketplace (a ready-made system to improve) | expert | later |
 

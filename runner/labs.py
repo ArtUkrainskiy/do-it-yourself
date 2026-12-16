@@ -13,7 +13,7 @@ from typing import Optional
 from . import config, services
 from .errors import PolyError
 
-LAB_FIELDS = {"title", "requires", "engine", "service", "database", "copies", "reproduce", "steps"}
+LAB_FIELDS = {"title", "requires", "engine", "service", "database", "copies", "production", "reproduce", "steps"}
 STEP_FIELDS = {"id", "title", "goal", "tests", "seed", "reads"}
 _LINE = re.compile(r"(?P<indent> *)(?P<dash>- )?(?P<key>[a-z]+):(?: +(?P<value>.*))?")
 
@@ -26,7 +26,7 @@ class LabError(PolyError):
 @dataclass(frozen=True)
 class Group:
     """Part of the tests of a step."""
-    SEQUENCE, RACE, CRASH, LOAD = "sequence", "race", "crash", "load"
+    SEQUENCE, RACE, CRASH, LOAD, ROLLOUT = "sequence", "race", "crash", "load", "rollout"
     kind: str
     files: tuple[Path, ...] = ()     # of a sequence (one after another) or a race (at the same time)
 
@@ -60,7 +60,7 @@ class Step:
                 race = None
             elif word in ("[", "]"):
                 raise LabError(f"step {self.id}: the brackets in `tests: {self.tests}` do not match")
-            elif word in ("@crash", "@load"):
+            elif word in ("@crash", "@load", "@rollout"):
                 end_sequence()
                 groups.append(Group(word[1:]))
             else:

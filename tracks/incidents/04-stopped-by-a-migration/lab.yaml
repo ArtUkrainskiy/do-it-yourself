@@ -1,0 +1,24 @@
+# An incident: the service is given, the learner repairs it. Format: see tracks/incidents/01-slow-gateway/lab.yaml.
+# `production:` — the version that runs now (copy 1); `service:` is then the next one (copy 2), and the learner repairs the release.
+# `@rollout` in `tests:` — the database from before the release, the old version, then the new one next to it, and nobody else;
+# `@load` — the same while load/incident.js runs and the analysts read: see "a release" in runner/incident.py.
+title: A migration stopped the service
+requires: db
+engine: postgres
+service: service
+production: production
+database: incident_04
+reproduce: people use the app for 60 s, about 12 requests a second
+steps:
+  - id: contract
+    title: The release itself
+    goal: "Rolled out on a quiet night: 2.4 works, and the posts from before it have the right last_activity_at."
+    tests: "@rollout 10-contract"
+  - id: rollout
+    title: On a working day
+    goal: "The same while people use the app and the analysts read: nobody gets an error, 99% of the answers come within a second, and the report runs to its end."
+    tests: "@load 20-after"
+  - id: versions
+    title: Two versions at once
+    goal: What people do through 2.3 while 2.4 runs already is there in 2.4 too, with the right last_activity_at.
+    tests: 30-versions

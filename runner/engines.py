@@ -57,6 +57,13 @@ class Postgres(Engine):
         self.psql(f"CREATE DATABASE {database}", "postgres")
         self._exec("psql", "-q", "-U", "polygon", "-d", database, "-v", "ON_ERROR_STOP=1", "-f", self.INIT)
 
+    def copy(self, source: str, target: str) -> None:
+        """Nobody may be connected to the source."""
+        self.psql(f"CREATE DATABASE {target} TEMPLATE {source}", "postgres")
+
+    def rename(self, old: str, new: str) -> None:
+        self.psql(f"ALTER DATABASE {old} RENAME TO {new}", "postgres")
+
     def drop(self, database: str) -> None:
         self.psql(f"DROP DATABASE IF EXISTS {database} WITH (FORCE)", "postgres")
 

@@ -30,6 +30,13 @@ def restart() -> None:
     lab = incident.require()
     docker.require()
     incident.require_services(lab)
+    if incident.is_release(lab):
+        note("production from before the release, then your release next to it; nobody uses the app meanwhile")
+        problem = incident.roll_out(lab)
+        if problem:
+            raise PolyError(f"the release did not come up\n{problem}")
+        ok(f"the old version runs at {incident.url(1)}, your release at {incident.url(2)}")
+        return
     incident.deploy(lab, force=True)
 
 
@@ -39,7 +46,7 @@ def reset() -> None:
     incident.require_services(lab)
     incident.reset_database(lab)
     note("the database is as it was before the incident (your code is kept)")
-    incident.deploy(lab, force=True)
+    incident.deploy(lab)
 
 
 def down() -> None:

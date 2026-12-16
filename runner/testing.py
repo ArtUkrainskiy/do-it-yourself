@@ -77,6 +77,9 @@ def _run_group(lab: Lab, group: Group, run_id: str, options: Sequence[str]) -> O
     if group.kind == Group.CRASH:
         problem = incident.crash()
         return Outcome(not problem, 0, problem)
+    if group.kind == Group.ROLLOUT:
+        problem = incident.roll_out(lab)
+        return Outcome(not problem, 0, problem)
     if group.kind == Group.LOAD:
         result = incident.load(lab, "check")
         sent = re.search(r"^(\d+) requests", result.out, re.MULTILINE)

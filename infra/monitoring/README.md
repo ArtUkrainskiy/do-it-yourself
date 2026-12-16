@@ -33,7 +33,8 @@ Start with the question, not with the tool.
 | Is it N+1? | *Calls out for one request*, or a trace with twenty equal spans |
 
 The exporter follows the DB you start, and in an incident its database. What it asks itself is not in `pg_stat_statements`. It commits a few
-transactions a second, though: that is the line you see when nothing else happens.
+transactions a second, though: that is the line you see when nothing else happens. When somebody holds a table for long, its size and its rows are missing for a while: the
+exporter gives up after half a second instead of waiting with everybody else.
 
 Your own dashboards: *New dashboard* in Grafana, they are saved there. The given ones cannot be changed, only copied; they are the files in
 `dashboards/`.

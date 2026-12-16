@@ -255,8 +255,9 @@ services:
     cpus: "0.2"
     mem_limit: 64m
     environment:
+      # lock_timeout: the size of a table waits for its lock; when a migration blocks everybody, only the sizes must be missing, not all the rest
       # track=none: what the exporter asks does not get into pg_stat_statements, the reports and the checks count only your statements
-      DATA_SOURCE_NAME: "postgresql://polygon:polygon@postgres:5432/${POLY_MONITORED_DATABASE:-polygon}?sslmode=disable&application_name=monitoring&options=-c%20pg_stat_statements.track%3Dnone"
+      DATA_SOURCE_NAME: "postgresql://polygon:polygon@postgres:5432/${POLY_MONITORED_DATABASE:-polygon}?sslmode=disable&application_name=monitoring&options=-c%20pg_stat_statements.track%3Dnone%20-c%20lock_timeout%3D500ms"
     command: [--collector.stat_statements, --collector.stat_statements.include_query, --collector.stat_statements.query_length=300]
 
   mysql-exporter:

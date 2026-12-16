@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The polygon with real containers: every engine starts, and every incident is still broken; the monitoring sees the DB.
 #
-#     tests/smoke.sh            about 5 minutes; it deletes the database of every incident and stops the services at the end
+#     tests/smoke.sh            about 7 minutes; it deletes the database of every incident and stops the services at the end
 #
 # An incident as it is given must fail its checks, but not the first step ("nothing is broken": the tests can run at all).
 # That right solutions pass is not checked here: they would be spoilers.
@@ -41,7 +41,7 @@ curl -sf -X POST http://localhost:4318/v1/traces -H "Content-Type: application/j
   {\"key\": \"service.name\", \"value\": {\"stringValue\": \"smoke\"}}]}, \"scopeSpans\": [{\"spans\": [{\"name\": \"GET /smoke\", \"kind\": 2,
   \"traceId\": \"5b8efff798038103d269b633813fc60c\", \"spanId\": \"eee19b7ec3c1b174\",
   \"startTimeUnixNano\": \"$(date +%s)000000000\", \"endTimeUnixNano\": \"$(date +%s)100000000\"}]}]}]}" >/dev/null || fail "the collector takes no traces"
-for query in 'pg_stat_user_tables_n_live_tup{datname="incident_03"}' 'pg_stat_statements_query_id' 'node_memory_MemAvailable_bytes' \
+for query in 'pg_stat_user_tables_n_live_tup{datname="incident_04"}' 'pg_stat_statements_query_id' 'node_memory_MemAvailable_bytes' \
              'traces_span_metrics_calls_total{service_name="smoke"}'; do
   for _ in $(seq 30); do
     curl -sfG http://localhost:19090/api/v1/query --data-urlencode "query=$query" >"$output"
