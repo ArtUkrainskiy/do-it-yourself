@@ -35,10 +35,14 @@ paths:
       description: "`{username, display_name}` → 201 `{id, username, display_name}`; a taken username → 409."
       responses: { "201": { description: created }, "409": { description: taken }, "422": { description: invalid } }
   /users/{username}:
+    parameters:
+      - { name: username, in: path, required: true, schema: { type: string } }
     get:
       description: "The profile: `id`, `username`, `display_name`, `posts_count`, `likes_received`."
       responses: { "200": { description: OK }, "404": { description: unknown } }
   /users/{username}/posts:
+    parameters:
+      - { name: username, in: path, required: true, schema: { type: string } }
     get:
       description: "`{items}` — the latest 20 posts, newest first."
       responses: { "200": { description: OK }, "404": { description: unknown } }
@@ -47,8 +51,12 @@ paths:
       description: "`{text}` (X-Viewer required) → 201, the post: `id`, `author`, `text`, `like_count`, `comment_count`, `created_at`."
       responses: { "201": { description: created }, "401": { description: no viewer }, "422": { description: invalid } }
   /posts/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
     get: { responses: { "200": { description: the post }, "404": { description: unknown } } }
   /posts/{id}/likes:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
     post:
       description: "X-Viewer required. 201 — liked now, 200 — was already liked; `{like_count}`."
       responses: { "201": { description: liked }, "200": { description: already }, "401": { description: no viewer }, "404": { description: unknown } }
@@ -56,6 +64,8 @@ paths:
       description: "X-Viewer required. 200 `{like_count}`, also if there was no like."
       responses: { "200": { description: OK }, "401": { description: no viewer }, "404": { description: unknown } }
   /posts/{id}/comments:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
     post:
       description: "`{text}` (X-Viewer required) → 201 `{id, author, text, created_at}`."
       responses: { "201": { description: created }, "401": { description: no viewer }, "404": { description: unknown }, "422": { description: invalid } }

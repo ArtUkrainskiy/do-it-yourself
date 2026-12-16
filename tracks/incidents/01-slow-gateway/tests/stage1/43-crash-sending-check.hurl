@@ -1,4 +1,4 @@
-# The gateway did deliver that push, but nobody has read its answer. The service may send it again, with the same key:
+# The gateway has delivered that push before the kill, but nobody has read its answer. The service may send it again, with the same key:
 # one push on the phone. It has to try again: it cannot know that the first attempt has worked.
 
 PUT {{push}}/_mock/mode

@@ -10,7 +10,7 @@ reproduce: people like, comment and change their minds on 3 new posts for 20 s; 
 steps:
   - id: contract
     title: Nothing is broken
-    goal: One person at a time, through both copies of the service: everything works as before.
+    goal: "One person at a time, through both copies of the service: everything works as before."
     tests: 10-contract
   - id: crowd
     title: Everyone at once

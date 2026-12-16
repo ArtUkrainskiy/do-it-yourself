@@ -9,9 +9,11 @@ and the contracts, and asks the service.
 If the state file says the data was `touched` (by `poly load` or the tests), the answers may contain more: what
 was written after the import (T0) or by users the dataset does not know. The load removes only the likes and follows listed
 in samples.json, so only those may be missing. Lists must still agree with their counters, so a lost or a doubled
-increment is seen. The few answers that cannot be known any more are skipped, and the output says which.
+increment is seen. Rankings keep their lower bound: what was in the dataset and beats the last item shown must be
+there. The few answers that cannot be known any more are skipped, and the output says which.
+The shape of the answers is checked always: an empty or a malformed one is wrong, whatever was written.
 Stdlib only."""
-import argparse, bisect, collections, datetime as dt, gzip, heapq, http.client, json, os, random, sys, time, unicodedata
+import argparse, bisect, collections, datetime as dt, gzip, heapq, http.client, json, os, random, re, sys, time, traceback, unicodedata
 from array import array
 from urllib.parse import quote, urlencode, urlparse
 from importlib.util import spec_from_file_location, module_from_spec
@@ -22,6 +24,7 @@ importer = module_from_spec(_s); _s.loader.exec_module(importer)
 DAY = 86400
 MAX_PAGES = 300                  # of 100 items: a list longer than that is compared as far as it was read
 TIMEOUT = 30
+STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z")
 GIVE_UP = 4                      # a group stops after this many requests without an answer
 
 # ───────────── the rules of the contracts ─────────────
@@ -50,10 +53,10 @@ class GiveUp(Exception): pass
 
 class Api:
     def __init__(self, url):
-        u = urlparse(url); self.host, self.port, self.c, self.n, self.dead = u.hostname, u.port or 80, None, 0, 0
+        u = urlparse(url); self.host, self.port, self.c, self.n, self.dead, self.last = u.hostname, u.port or 80, None, 0, 0, ""
     def get(self, path, viewer=None):
         """(status, body). A timeout is a NoAnswer; a connection the service closed meanwhile is opened again once."""
-        self.n += 1
+        self.n += 1; self.last = url(path, viewer)
         for attempt in (0, 1):
             fresh = self.c is None
             try:
@@ -83,6 +86,10 @@ class Report:
         t, n = time.time(), self.api.n
         try: fn()
         except GiveUp as e: self.slow.append(f"{GIVE_UP} requests without an answer ({e}): the rest of this group is skipped")
+        except (TypeError, AttributeError, KeyError, ValueError, IndexError) as e:      # a field of another type than the contract says
+            at = traceback.extract_tb(e.__traceback__)[-1]
+            self.checks += 1
+            self.bad.append(f"{self.api.last}\nan answer of an unexpected shape, the rest of this group is skipped ({type(e).__name__}: {e}; verify.py:{at.lineno})")
         self.total += self.checks; self.failed += len(self.bad); self.silent += len(self.slow)
         mark = "\033[31m✗\033[0m" if self.bad else "\033[33m?\033[0m" if self.slow else "\033[32m✓\033[0m"
         print(f"  {mark} {title:<52} {self.api.n - n:>5} req {time.time() - t:>6.1f} s"
@@ -324,21 +331,28 @@ class Verify:
         if not self.r.ok(s == status, url(path, w), f"HTTP {s}, expected {status}: {short(b)}"): return None
         if s == 200 and not isinstance(b, dict): self.r.ok(False, url(path, w), f"not a JSON object: {short(b)}"); return None
         return b if b is not None else {}
+    def items(self, b, where):
+        """`items` of an answer: a list of objects, or None after reporting"""
+        l = b.get("items")
+        good = isinstance(l, list) and all(isinstance(x, dict) for x in l)
+        return l if self.r.ok(good, where, f"`items` is not a list of objects: {short(l)}") else None
     def walk(self, path, viewer=None, pages=MAX_PAGES):
         """(items, read to the end) or None"""
         items, cur, sep = [], None, "&" if "?" in path else "?"
         for _ in range(pages):
             b = self.get(f"{path}{sep}limit=100" + (f"&cursor={quote(str(cur), safe='')}" if cur else ""), viewer)
             if b is None: return None
-            if not isinstance(b.get("items"), list): self.r.ok(False, url(path, self.nm(viewer)), "no `items` in the answer"); return None
-            items += b["items"]; cur = b.get("next_cursor")
+            page = self.items(b, url(path, self.nm(viewer)))
+            if page is None: return None
+            items += page; cur = b.get("next_cursor")
             if not cur: return items, True
-            if not b["items"]: self.r.ok(False, url(path, self.nm(viewer)), "an empty page with a next_cursor"); return None
+            if not page: self.r.ok(False, url(path, self.nm(viewer)), "an empty page with a next_cursor"); return None
         return items, False
 
     def new(self, key_user, t):
         """written after the import: allowed when something has written"""
-        return self.d.touched and (str(t) >= self.d.END or (key_user is not None and key_user not in self.d.by_name))
+        if not self.d.touched or not isinstance(t, str) or not STAMP.fullmatch(t): return False
+        return t >= self.d.END or (isinstance(key_user, str) and key_user not in self.d.by_name)
     def same(self, got, want, whole, where, desc=True, may_miss=()):
         """got, want: [(key, time)] in the order of the list; whole: got is the complete list. Equal times may come in any order."""
         ts = [t for _, t in got]
@@ -362,10 +376,23 @@ class Verify:
     def count(self, got, want, where, name, may_miss=0):
         if self.d.touched: return self.r.ok(type(got) is int and got >= want - may_miss, where, f"{name}: got {short(got)}, expected at least {want - may_miss}")
         return self.r.eq(got, want, where, name)
-    def top(self, got, key, num, truth, k, where):
+    def ranking(self, nums, least, k, where, by):
+        """nums: [(key, number)] as answered; least: the number each key has at least. Sorted, no key twice, and nothing
+        left out: a key that certainly beats the last one shown (or any key, if fewer than k are shown) must be there."""
+        if not self.r.ok(all(isinstance(t, str) and type(n) is int for t, n in nums), where, f"an item without its name or {by}: {short([x for x in nums if not isinstance(x[0], str) or type(x[1]) is not int][:1])}"): return False
+        self.r.ok(len(nums) <= k, where, f"{len(nums)} items, the limit is {k}")
+        self.r.ok(all(a[1] >= b[1] for a, b in zip(nums, nums[1:])), where, f"not sorted by {by}")
+        shown = {t for t, _ in nums}
+        self.r.ok(len(shown) == len(nums), where, "an item is there twice")
+        last = nums[-1][1] if len(nums) >= k else 0
+        lost = [(t, n) for t, n in least.items() if n > last and t not in shown]
+        return self.r.ok(not lost, where, f"the top {k} by {by} has {len(nums)} items, the last one with {last}, but {short(max(lost, key=lambda x: x[1], default=''))} is not there")
+    def top(self, b, key, num, truth, k, where):
         """a ranking by a counter: every number right, the biggest first, nothing bigger left out"""
+        got = self.items(b, where)
+        if got is None: return
         nums = [(x.get(key), x.get(num)) for x in got]
-        self.r.ok(all(a[1] >= b[1] for a, b in zip(nums, nums[1:])), where, f"not sorted by {num}")
+        if not self.ranking(nums, truth, k, where, num) and any(type(n) is not int for _, n in nums): return
         if self.d.touched:
             bad = [(t, n, truth[t]) for t, n in nums if n < truth[t]]
             return self.r.ok(not bad, where, f"{num} of {short(bad[0][0]) if bad else ''}: got {bad[0][1] if bad else ''}, expected at least {bad[0][2] if bad else ''}")
@@ -373,6 +400,14 @@ class Verify:
         self.r.ok(not bad, where, f"{num} of {short(bad[0][0]) if bad else ''}: got {bad[0][1] if bad else ''}, expected {bad[0][2] if bad else ''}")
         self.r.eq([n for _, n in nums], [n for _, n in truth.most_common(k) if n > 0], where, f"the top {k} by {num}")
 
+    def shape(self, x, where):
+        """a post the dataset does not know (written after the import): its content is unknown, its fields are not"""
+        a = x.get("author")
+        good = {"id": isinstance(x.get("id"), str), "author": isinstance(a, dict) and isinstance(a.get("username"), str), "text": isinstance(x.get("text"), str),
+                "hashtags": isinstance(x.get("hashtags"), list), "media": isinstance(x.get("media"), list)}
+        if self.d.lab >= 4: good.update({k: type(x.get(k)) is int and x[k] >= 0 for k in ("like_count", "comment_count")})
+        bad = [k for k, v in good.items() if not v]
+        self.r.ok(not bad, where, f"a post with a missing or wrong {', '.join(bad)}: {short(x)}")
     def post(self, x, viewer, where):
         """one post of an answer, every field"""
         d = self.d; p = d.P.get(x.get("id"))
@@ -388,7 +423,8 @@ class Verify:
         if d.lab >= 4:
             self.count(x.get("like_count"), d.likes_n[x["id"]], where, "like_count", d.gone_likes_n[x["id"]])
             self.count(x.get("comment_count"), d.comments_n[x["id"]], where, "comment_count")
-            if not d.touched: self.r.eq(x.get("liked_by_me"), viewer is not None and (viewer, x["id"]) in d.liked_by, where, "liked_by_me")
+            if d.touched and viewer is not None: self.r.ok(type(x.get("liked_by_me")) is bool, where, f"liked_by_me: got {short(x.get('liked_by_me'))}, expected true or false")
+            else: self.r.eq(x.get("liked_by_me"), viewer is not None and (viewer, x["id"]) in d.liked_by, where, "liked_by_me")
     def posts(self, path, want, viewer=None, pages=3, digest=None, whole=None):
         """a feed: the right posts in the right order, each with the right fields. Returns the length if read to the end"""
         d, where = self.d, url(path, self.nm(viewer))
@@ -398,7 +434,9 @@ class Verify:
             items, whole = w
         else: items = digest
         total = len(items)
-        items = [x for x in items if not self.new((x.get("author") or {}).get("username"), x.get("created_at"))]
+        fresh = [self.new((x.get("author") or {}).get("username"), x.get("created_at")) for x in items]
+        for x in [x for x, f in zip(items, fresh) if f][:100]: self.shape(x, where)
+        items = [x for x, f in zip(items, fresh) if not f]
         unsure = lambda pid: d.unsure(d.P[pid][0], viewer)
         items = [x for x in items if x.get("id") not in d.P or not unsure(x["id"])]
         want = [(pid, d.at(t)) for t, pid in want if d.visible(d.P[pid][0], viewer) and not unsure(pid)]
@@ -430,7 +468,7 @@ class Verify:
         for pid in sorted(d.random_posts):
             a = d.P[pid][0]
             b = self.get(f"/posts/{pid}", status=200 if d.is_open(a) else 404)
-            if b and d.is_open(a): self.r.eq(b.get("id"), pid, url(f"/posts/{pid}"), "id"); self.post(b, None, url(f"/posts/{pid}"))
+            if b is not None and d.is_open(a): self.r.eq(b.get("id"), pid, url(f"/posts/{pid}"), "id"); self.post(b, None, url(f"/posts/{pid}"))
     def check_author_feeds(self):
         d = self.d
         for a in d.authors: self.posts(f"/users/{quote(d.name[a])}/posts", d.by_author[a], pages=MAX_PAGES)
@@ -454,12 +492,12 @@ class Verify:
         d = self.d
         for t in d.tags:
             p = f"/hashtags/{quote(t)}/related?limit=20"; b = self.get(p)
-            if b is not None: self.top(b.get("items") or [], "tag", "posts", d.pairs[t], 20, url(p))
+            if b is not None: self.top(b, "tag", "posts", d.pairs[t], 20, url(p))
         for pre in dict.fromkeys([d.rank[0][0], d.rank[0][:2], d.rank[4][:3], d.tags[-1][:1]]):
             p = f"/hashtags?prefix={quote(pre)}&limit=20"; b = self.get(p)
             if b is None: continue
             self.r.ok(all(str(x.get("tag")).startswith(pre) for x in b.get("items") or []), url(p), "a tag without the prefix")
-            self.top(b.get("items") or [], "tag", "post_count", collections.Counter({t: n for t, n in d.tag_n.items() if t.startswith(pre)}), 20, url(p))
+            self.top(b, "tag", "post_count", collections.Counter({t: n for t, n in d.tag_n.items() if t.startswith(pre)}), 20, url(p))
     def check_digest(self):
         d = self.d
         p = "/hashtag-digest?" + urlencode({"tags": ",".join(d.tags), "per_tag": 5})
@@ -551,7 +589,7 @@ class Verify:
             self.posts(p, d.by_author[a], v); self.get(p, status=403)
             pid = d.by_author[a][0][1]
             b = self.get(f"/posts/{pid}", v)
-            if b: self.post(b, v, url(f"/posts/{pid}", self.nm(v)))
+            if b is not None: self.r.eq(b.get("id"), pid, url(f"/posts/{pid}", self.nm(v)), "id"); self.post(b, v, url(f"/posts/{pid}", self.nm(v)))
             self.get(f"/posts/{pid}", status=404)
         for v, a in d.blocking_pairs: self.get(f"/users/{quote(d.name[a])}", v, 404); self.get(f"/users/{quote(d.name[a])}/posts", v, 404)
         for v, b in d.blocked_pairs: self.posts(f"/users/{quote(d.name[b])}/posts", [], v)
@@ -580,7 +618,7 @@ class Verify:
             for u in mine: mutual.update(x for x, r in d.out(u).items() if r[0] and d.active[x])
             truth = collections.Counter({d.name[x]: n for x, n in mutual.items() if x != v and x not in d.rel[v] and (x, v) not in d.blocks and (v, x) not in d.blocks})
             p = f"/users/{quote(d.name[v])}/suggestions?limit=50"; b = self.get(p, v)
-            if b is not None: self.top(b.get("items") or [], "username", "mutual", truth, 50, url(p, d.name[v]))
+            if b is not None: self.top(b, "username", "mutual", truth, 50, url(p, d.name[v]))
 
     # lab 04
     def check_likes(self):
@@ -590,7 +628,7 @@ class Verify:
             n = self.user_list(f"/posts/{pid}/likes", d.likers[pid], None, "liked_at", miss)
             b = self.get(f"/posts/{pid}")
             if b is None: continue
-            self.post(b, None, url(f"/posts/{pid}"))
+            self.r.eq(b.get("id"), pid, url(f"/posts/{pid}"), "id"); self.post(b, None, url(f"/posts/{pid}"))
             if n is not None: self.r.ok(b.get("like_count") == n, url(f"/posts/{pid}"), f"like_count is {b.get('like_count')}, but the list has {n} likers")
     def check_hot(self):
         d = self.d
@@ -598,17 +636,20 @@ class Verify:
             for days, c in d.windows.items():
                 p = "/posts/hot?" + urlencode({"from": d.at(-days * DAY), "to": d.END, "limit": 50}); b = self.get(p, v)
                 if b is None: continue
-                w, got = url(p, self.nm(v)), b.get("items") or []
-                for x in got:
-                    if isinstance(x.get("post"), dict): self.post(x["post"], v, w)
-                nums = [((x.get("post") or {}).get("id"), x.get("likes")) for x in got]
-                self.r.ok(all(a[1] >= b[1] for a, b in zip(nums, nums[1:])), w, "not sorted by likes")
+                w = url(p, self.nm(v)); got = self.items(b, w)
+                if got is None: continue
+                if not self.r.ok(all(isinstance(x.get("post"), dict) for x in got), w, "an item without `post`"): continue
+                for x in got: self.post(x["post"], v, w) if x["post"].get("id") in d.P else self.shape(x["post"], w)
+                nums = [(x["post"].get("id"), x.get("likes")) for x in got]
+                # nothing written after the import falls into these periods, but a like in them may have been taken back
+                gone = lambda pid: d.gone_likes_n[pid] if d.touched else 0
+                see = [(pid, n) for pid, n in c.most_common(1500) if d.visible(d.P[pid][0], v)]
+                self.ranking(nums, {pid: n - gone(pid) for pid, n in see if not d.unsure(d.P[pid][0], v)}, 50, w, "likes")
+                if any(type(n) is not int for _, n in nums): continue
                 self.r.ok(not [1 for pid, _ in nums if pid in d.P and not d.visible(d.P[pid][0], v) and not d.unsure(d.P[pid][0], v)], w, "a post the viewer may not see")
-                bad = [(pid, n) for pid, n in nums if pid in d.P and not c[pid] - (d.gone_likes_n[pid] if d.touched else 0) <= n <= c[pid]]
+                bad = [(pid, n) for pid, n in nums if not c[pid] - gone(pid) <= n <= c[pid]]
                 self.r.ok(not bad, w, f"likes of a post: got {short(bad[:1])}, expected {c[bad[0][0]] if bad else ''}")
-                if d.touched: continue
-                truth = heapq.nlargest(50, (n for pid, n in c.most_common(1500) if d.visible(d.P[pid][0], v)))
-                self.r.eq([n for _, n in nums], truth, w, "the likes of the top 50")
+                if not d.touched: self.r.eq([n for _, n in nums], heapq.nlargest(50, (n for _, n in see)), w, "the likes of the top 50")
     def comment(self, x, c, where, replies=None, reply_to=None):
         d = self.d; a = d.uid[c["author_id"]]; gone = c["deleted_at"] is not None or not d.active[a]
         want = {"post_id": c["post_id"], "thread_id": c["thread_id"], "text": None if gone else c["text"], "created_at": d.at(c["created_at"]), "deleted": gone}

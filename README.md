@@ -128,6 +128,7 @@ infra/compose.yml        PostgreSQL 17 / MySQL 8.4 / MongoDB 8.0 (replica set), 
 infra/db/*               configs: pg_stat_statements + auto_explain, slow log + performance_schema, profiler
 tools/mocks/push.py      a mock push gateway: records every call, fails on command (`poly mock mode`)
 tools/mocks/search.py    a mock search cluster: versioned documents, fails on command
+tests/                   tests of the polygon itself: python3 -m unittest discover tests
 tools/seed.py            loads reference data through the lab's API (the schema is yours, the harness does not know it)
 tracks/<theme>/<lab>/
   README.md              the task

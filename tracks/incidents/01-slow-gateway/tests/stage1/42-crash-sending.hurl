@@ -1,4 +1,4 @@
-# The gateway takes 4 s to answer; the process is killed while it waits for the answer.
+# The gateway delivers at once but takes 4 s to answer; the process is killed while it waits for the answer.
 
 PUT {{push}}/_mock/mode
 {}
@@ -22,7 +22,7 @@ HTTP 201
 p: jsonpath "$.id"
 
 PUT {{push}}/_mock/mode
-{ "delay_ms": 4000 }
+{ "delay_ms": 4000, "delay": "after" }
 HTTP 200
 
 POST {{host}}/posts/{{p}}/likes
@@ -31,11 +31,11 @@ HTTP 201
 [Asserts]
 duration < 1000
 
-# the attempt has started
+# the push is on the phone, its answer is not here yet
 GET {{push}}/_mock/pushes?user_id={{anna}}
 [Options]
 retry: 20
 retry-interval: 200ms
 HTTP 200
 [Asserts]
-jsonpath "$.attempts" >= 1
+jsonpath "$.delivered" count == 1

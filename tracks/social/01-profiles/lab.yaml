@@ -1,6 +1,7 @@
 # Steps of the lab: `./poly check` walks them in order and stops at the first red one.
 # Every step re-runs all the previous ones, so a regression shows up at once.
-# Format (kept flat on purpose, the runner reads it without a YAML library):
+# Format (kept flat on purpose, the runner reads it without a YAML library; a value with ": " inside or a [ at the start
+# is in double quotes, as YAML wants it):
 #   id      short name, also used in commit messages
 #   title   one line
 #   goal    what to do in this step (shown when the step is next)
@@ -42,4 +43,4 @@ steps:
   - id: race
     title: Everyone at once
     goal: Sixteen people register the same username or the same email at the same time. One 201 each, the rest 409, no 500. A race can pass by luck, so run this step a few times.
-    tests: [race/*] 24-race-check
+    tests: "[race/*] 24-race-check"

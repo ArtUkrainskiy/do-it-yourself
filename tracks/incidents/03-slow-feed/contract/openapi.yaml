@@ -29,13 +29,19 @@ paths:
       description: "`{username, display_name}` → 201 `{id, username, display_name}`; a taken username, in any case → 409."
       responses: { "201": { description: created }, "409": { description: taken }, "422": { description: invalid } }
   /users/{username}:
+    parameters:
+      - { name: username, in: path, required: true, schema: { type: string } }
     get:
       description: "The profile: `id`, `username`, `display_name`, `posts_count`."
       responses: { "200": { description: OK }, "404": { description: unknown } }
   /users/{username}/follow:
+    parameters:
+      - { name: username, in: path, required: true, schema: { type: string } }
     put: { responses: { "204": { description: "you follow them, also if you did already" }, "401": { description: no viewer }, "404": { description: unknown }, "422": { description: yourself } } }
     delete: { responses: { "204": { description: you do not follow them }, "401": { description: no viewer }, "404": { description: unknown }, "422": { description: yourself } } }
   /users/{username}/mute:
+    parameters:
+      - { name: username, in: path, required: true, schema: { type: string } }
     put: { responses: { "204": { description: "they are muted, also if they were already" }, "401": { description: no viewer }, "404": { description: unknown }, "422": { description: yourself } } }
     delete: { responses: { "204": { description: they are not muted }, "401": { description: no viewer }, "404": { description: unknown }, "422": { description: yourself } } }
   /posts:
@@ -43,8 +49,12 @@ paths:
       description: "`{text}` (X-Viewer required) → 201, the post: `id`, `author`, `text`, `like_count`, `liked_by_me`, `created_at`."
       responses: { "201": { description: created }, "401": { description: no viewer }, "422": { description: invalid } }
   /posts/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
     get: { responses: { "200": { description: the post }, "401": { description: no viewer }, "404": { description: unknown } } }
   /posts/{id}/likes:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
     post: { responses: { "201": { description: liked now }, "200": { description: was already liked }, "401": { description: no viewer }, "404": { description: unknown } } }
     delete: { responses: { "204": { description: "not liked, also if it was not" }, "401": { description: no viewer }, "404": { description: unknown } } }
   /feed:

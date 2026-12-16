@@ -5,7 +5,7 @@ requires: db
 engine: postgres
 service: service
 database: incident_03
-reproduce: people open their feeds for 30 s: one feed and one profile a second
+reproduce: "people open their feeds for 30 s: one feed and one profile a second"
 steps:
   - id: contract
     title: Nothing is lost

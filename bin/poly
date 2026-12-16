@@ -73,7 +73,7 @@ Mocks of external systems (labs that need them):
   poly mock up|down|url [push|search] a mock: the push gateway, the search cluster
   poly mock logs [name] [-f]          every request it got
   poly mock mode [name] ['{"fail_first": 2, "fail": "after"}']
-                                      show or set how it fails (fail_first, fail, delay_ms, down)
+                                      show or set how it fails (fail_first, fail, delay_ms, delay, down)
   poly mock reset [name]              forget everything it received
 
 Working on a lab (the lab is remembered by `poly start`):
@@ -105,6 +105,7 @@ Stage 2 (volume and load, see the lab's README):
                                       after a load too: nothing lost, the counters agree with the lists
   poly snapshot save [name]           copy the data of the running DB (and broker) — after import, once
   poly snapshot restore [name]        put it back: a clean imported state in a minute instead of a new import
+                                      (needs room for both copies; the incidents' databases in PostgreSQL go back too)
   poly snapshot list|rm <name>
   poly load <lab> [--scale s] [--rates 10,20,40] [--step 30s] [--warmup 20s@10] [--label "what changed"] [--load-seed 1]
                                       warm-up, then load in steps (k6, an open model); the report is saved
@@ -451,9 +452,9 @@ data_args() {   # sets: lab theme scale seed force jobs
   lab="" scale="s" seed=1 force=0 jobs=4
   while [ $# -gt 0 ]; do
     case "$1" in
-      --scale) scale="${2:-}"; shift 2 ;;
-      --seed)  seed="${2:-}"; shift 2 ;;
-      --jobs)  jobs="${2:-}"; shift 2 ;;
+      --scale) scale="${2:-}"; shift 2 || die "$1 needs a value" ;;
+      --seed)  seed="${2:-}"; shift 2 || die "$1 needs a value" ;;
+      --jobs)  jobs="${2:-}"; shift 2 || die "$1 needs a value" ;;
       --force) force=1; shift ;;
       -*) die "unknown flag: $1" ;;
       *) lab=$(resolve_lab "$1") || exit 1; shift ;;
@@ -504,6 +505,7 @@ cmd_import() {
   # a state of a volume that is gone was removed by import_state_of; bind this one to the current volume
   [ -f "$st" ] || echo '{}' > "$st"
   json_set "$st" volume "$(volume_stamp "$engine")"
+  rm -f "$STATE_DIR/snapshot-restored-$engine"     # what is written from here on is not in that snapshot
   note "reference data"
   cmd_seed "$theme/01" >/dev/null || die "seed failed"
   note "importing $theme/$scale-$seed into $(basename "$lab") on $engine (lab $num entities; progress: ${st#"$ROOT/"})"
@@ -564,6 +566,29 @@ snap_stop() {
     [ -z "$(docker ps -q --filter "name=^${PROJECT}-${svc}-")" ] || die "$svc did not stop: its data is not copied"
   done
 }
+# One volume <-> one archive. pipefail: without it a tar that could not read a file still leaves a valid, incomplete archive.
+# A restore unpacks next to the old data (it needs the room for both) and replaces it only when everything is unpacked.
+STAGED=".poly-restore"
+vol_run() { docker run --rm "$@"; }
+vol_save() {      # <volume> <dir> <archive name>
+  vol_run -v "$1:/v:ro" -v "$2:/s" "$PY_IMAGE" bash -o pipefail -c \
+    "tar -C /v --exclude=./$STAGED -cf - . | gzip -1 > '/s/$3.part' && gzip -t '/s/$3.part' && chown $(id -u):$(id -g) '/s/$3.part' && mv '/s/$3.part' '/s/$3'"
+}
+vol_stage() {     # <volume> <dir> <archive name>: the old data stays as it is
+  vol_run -v "$1:/v" -v "$2:/s:ro" "$PY_IMAGE" bash -c \
+    "rm -rf /v/$STAGED && mkdir /v/$STAGED && tar -C /v/$STAGED -xzf '/s/$3'"
+}
+vol_unstage() { vol_run -v "$1:/v" "$PY_IMAGE" rm -rf "/v/$STAGED"; }
+vol_swap() {      # <volume>: the unpacked data takes the place of the old one
+  vol_run -v "$1:/v" "$PY_IMAGE" bash -c "set -e; cd /v; [ -d $STAGED ]
+    find . -mindepth 1 -maxdepth 1 ! -name $STAGED -exec rm -rf {} +
+    find $STAGED -mindepth 1 -maxdepth 1 -exec mv -t . {} +
+    chown --reference=$STAGED . && chmod --reference=$STAGED . && rmdir $STAGED"
+}
+incident_dbs() {  # the databases of the incidents, which live in the volume of PostgreSQL next to `polygon`
+  is_running postgres || return 0
+  app_psql postgres -At -c "SELECT datname FROM pg_database WHERE datname LIKE 'incident%' ORDER BY 1" 2>/dev/null
+}
 cmd_snapshot() {
   local sub="${1:-list}"; shift || true
   require_docker
@@ -597,9 +622,7 @@ cmd_snapshot() {
       for svc in $svcs; do
         vol=$(volume_of "$svc")
         note "copying $vol"
-        docker run --rm -v "$vol:/v:ro" -v "$dir:/s" "$PY_IMAGE" \
-          sh -c "tar -C /v -cf - . | gzip -1 > /s/$svc.tar.gz && gzip -t /s/$svc.tar.gz && chown $(id -u):$(id -g) /s/$svc.tar.gz" \
-          || die "copy failed"
+        vol_save "$vol" "$dir" "$svc.tar.gz" || die "copy failed: no snapshot is saved"
       done
       { echo "saved=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; echo "services=$(echo $svcs)"; echo "import=$(basename "$st_file")"; } > "$dir/meta"
       trap - EXIT
@@ -614,14 +637,21 @@ cmd_snapshot() {
         [ -f "$dir/$svc.tar.gz" ] || die "snapshot $name has no $svc.tar.gz"
         docker run --rm -v "$dir:/s:ro" "$PY_IMAGE" gzip -t "/s/$svc.tar.gz" || die "snapshot $name: $svc.tar.gz is damaged — nothing was changed"
       done
+      local inc=""; [[ " $svcs " != *" postgres "* ]] || inc=$(incident_dbs)
       note "replacing the data of $(echo $svcs) with snapshot $name"
-      forget_import $svcs                     # the old data's import is gone from here on, whatever happens next
+      local was=""; for svc in $svcs; do ! is_running "$svc" || was="$was $svc"; done
+      # until the swap the old data is whole: whatever happens, it stays and the services come back
+      trap 'for svc in '"$(echo $svcs)"'; do vol_unstage "$(volume_of "$svc")"; done; snap_start '"$was" EXIT
       snap_stop $svcs
       for svc in $svcs; do
-        vol=$(volume_of "$svc")
-        note "restoring $svc"
-        docker run --rm -v "$vol:/v" -v "$dir:/s:ro" "$PY_IMAGE" \
-          sh -c "find /v -mindepth 1 -delete && tar -C /v -xzf /s/$svc.tar.gz" || die "restore failed: the data of $svc is incomplete — restore again"
+        note "unpacking $svc"
+        vol_stage "$(volume_of "$svc")" "$dir" "$svc.tar.gz" \
+          || die "cannot unpack $svc.tar.gz (no room? it is unpacked next to the old data) — nothing was changed"
+      done
+      trap - EXIT
+      forget_import $svcs                     # the old data's import is gone from here on, whatever happens next
+      for svc in $svcs; do
+        vol_swap "$(volume_of "$svc")" || die "restore failed: the data of $svc is incomplete — restore again"
       done
       for svc in $svcs; do
         local other; other=$(running_of "$(kind_of "$svc")" || true)
@@ -635,7 +665,10 @@ cmd_snapshot() {
         local e="${f##*-}"; e="${e%.json}"
         json_set "$STATE_DIR/import/$(basename "$f")" volume "$(volume_stamp "$e")"
       done
-      for svc in $svcs; do echo "$name" > "$STATE_DIR/snapshot-restored-$svc"; done
+      # with the time it was saved: another snapshot may get the same name later
+      for svc in $svcs; do echo "$name ($(sed -n 's/^saved=//p' "$dir/meta"))" > "$STATE_DIR/snapshot-restored-$svc"; done
+      [[ " $svcs " != *" postgres "* ]] || inc="$inc $(incident_dbs)"
+      [ -z "${inc// /}" ] || warn "the databases of the incidents are in the same volume: they are as they were when the snapshot was saved, too (a fresh one: ./poly app reset)"
       local c; c=$(running_of cache || true)
       [ -n "$c" ] && { cmd_svc cache reset >/dev/null; note "cache $c flushed: it does not match the restored data"; }
       ok "restored $name — restart your service (its in-memory state does not match the data any more)" ;;
@@ -651,7 +684,7 @@ cmd_snapshot() {
 # builds it and runs it in a container (so that it can kill it), with a database of its own next to `polygon`.
 APP_IMAGE="sqlpolygon-app"
 APP_CONTAINER="sqlpolygon-app-1"
-lab_field() { [ -f "$1/lab.yaml" ] && sed -n "s/^$2: *//p" "$1/lab.yaml" | head -1; }
+lab_field() { [ -f "$1/lab.yaml" ] && sed -n "s/^$2: *//p" "$1/lab.yaml" | sed 's/^"\(.*\)"$/\1/' | head -1; }
 is_incident() { [ -n "$(lab_field "$1" service)" ]; }
 app_dir() { echo "${POLY_SOLUTION_DIR:-$ROOT/solutions}/${1#"$ROOT/tracks/"}"; }
 app_port() { local p; p=$(echo "$APP_URL" | sed -nE 's#^[a-z]+://[^:/]+:([0-9]+).*#\1#p'); echo "${p:-80}"; }
@@ -890,13 +923,17 @@ seconds_of() {   # 30s | 2m -> seconds; anything else dies
   if [ "${BASH_REMATCH[2]}" = m ]; then echo $(( BASH_REMATCH[1] * 60 )); else echo "${BASH_REMATCH[1]}"; fi
 }
 
-# Something wrote to the imported data (the load, the tests): poly verify then allows for what they add
+# Something writes to the imported data (the load, the tests): poly verify then allows for what they add, and the data
+# is not what the snapshot has restored any more (poly report --compare)
 mark_touched() {
-  local e f; e=$(running_of db) || return 0
+  local e f; e=$(running_of db); [ -n "$e" ] || return 0
+  rm -f "$STATE_DIR/snapshot-restored-$e"
   for f in $(import_state_of "$e"); do
     grep -q '"touched"' "$f" || json_set "$f" touched "$1"
   done
 }
+# Does any of these hurl files write?
+hurl_writes() { grep -qE '^(POST|PUT|PATCH|DELETE) ' "$@"; }
 # The answers of the service against the imported dataset, at full volume (tools/data/verify.py). Read only.
 cmd_verify() {
   [ $# -eq 0 ] || die "usage: poly verify   (it compares with what was imported into the running DB)"
@@ -921,12 +958,12 @@ cmd_load() {
   local rates="10,20,40" step="30s" warmup="20s@10" label="" seed_load=1 args=() given=0
   while [ $# -gt 0 ]; do
     case "$1" in
-      --label) label="${2:-}"; shift 2 ;;
-      --load-seed) seed_load="${2:-}"; shift 2 ;;
-      --rates) rates="${2:-}"; shift 2 ;;
-      --step) step="${2:-}"; shift 2 ;;
-      --warmup) warmup="${2:-}"; shift 2 ;;
-      --scale|--seed) given=1; args+=("$1" "${2:-}"); shift 2 ;;
+      --label) label="${2:-}"; shift 2 || die "$1 needs a value" ;;
+      --load-seed) seed_load="${2:-}"; shift 2 || die "$1 needs a value" ;;
+      --rates) rates="${2:-}"; shift 2 || die "$1 needs a value" ;;
+      --step) step="${2:-}"; shift 2 || die "$1 needs a value" ;;
+      --warmup) warmup="${2:-}"; shift 2 || die "$1 needs a value" ;;
+      --scale|--seed) given=1; args+=("$1" "${2:-}"); shift 2 || die "$1 needs a value" ;;
       *) args+=("$1"); shift ;;
     esac
   done
@@ -948,6 +985,8 @@ cmd_load() {
   fi
   st="$STATE_DIR/import/$theme-$scale-$seed-$engine.json"
   [ -f "$st" ] || warn "nothing says $theme/$scale-$seed is imported into $engine — the load reads keys that may not exist"
+  [ ! -f "$st" ] || grep -q '"finished": *true' "$st" \
+    || die "the import into $engine is not finished: poly import $(basename "$lab") --scale $scale --seed $seed (it resumes where it stopped)"
   local num; num=$(basename "$lab" | sed -E 's/^0*([0-9]+).*/\1/')
   local imp_lab; imp_lab=$(sed -n 's/.*"lab": *\([0-9]*\).*/\1/p' "$st" 2>/dev/null | head -1)
   [ -z "$imp_lab" ] || [ "$imp_lab" = "$num" ] \
@@ -957,7 +996,6 @@ cmd_load() {
   [ -z "$(docker ps -aq --filter name=^poly-k6$)" ] || die "another poly load is running (container poly-k6): wait, or docker rm -f poly-k6"
   docker run --rm --user "$(id -u):$(id -g)" -v "$ROOT/tools:/work/tools:ro" -v "$ds:/data" "$PY_IMAGE" \
     python -I /work/tools/data/samples.py /data || die "samples failed"
-  mark_touched load
   local run; run="$RUNS_DIR/$(basename "$lab")/$(date -u +%Y%m%d-%H%M%S)"
   mkdir -p "$run"
   local nsteps; nsteps=$(echo "$rates" | tr ',' '\n' | grep -c .)
@@ -981,6 +1019,7 @@ cmd_load() {
   # Ctrl+C reaches k6 too (--foreground below): it stops and still writes its summary — a partial report follows
   trap 'interrupted=1' INT TERM
   trap cleanup EXIT
+  mark_touched load      # after write_meta, which records the snapshot this run starts from
   if [ "$warmup" != "0" ]; then
     note "warm-up ${warmup%@*} at ${warmup#*@} rps (not measured)"
     timeout --foreground --kill-after=15 "$warm_limit" "${k6[@]}" -e PHASE=warmup "$K6_IMAGE" run --quiet --summary-mode disabled \
@@ -1023,7 +1062,7 @@ cmd_report() {
   local run="" other="" vol=() cmp=()
   while [ $# -gt 0 ]; do
     case "$1" in
-      --compare) other="${2:-}"; shift 2 ;;
+      --compare) other="${2:-}"; shift 2 || die "$1 needs a value" ;;
       *) run="$1"; shift ;;
     esac
   done
@@ -1045,7 +1084,7 @@ cmd_report() {
     vol=(-v "$other:/other:ro"); cmp=(--compare /other)
   fi
   docker run --rm --user "$(id -u):$(id -g)" -v "$ROOT/tools:/work/tools:ro" -v "$run:/run" "${vol[@]}" "$PY_IMAGE" \
-    python -I /work/tools/report/report.py /run "${cmp[@]}"
+    python -I /work/tools/report/report.py /run "${cmp[@]}" || die "the report could not be made (the raw numbers: ${run#"$ROOT/"})"
   note "saved in ${run#"$ROOT/"}"
 }
 
@@ -1053,7 +1092,7 @@ cmd_test() {
   local id="" stage=1 seed=1 verbose=()
   while [ $# -gt 0 ]; do
     case "$1" in
-      --stage)   stage="${2:-}"; shift 2 ;;
+      --stage)   stage="${2:-}"; shift 2 || die "$1 needs a value" ;;
       --no-seed) seed=0; shift ;;
       -v)        verbose=(--very-verbose); shift ;;
       -*)        die "unknown flag: $1" ;;
@@ -1085,6 +1124,7 @@ cmd_test() {
   for f in "$dir"/*.hurl; do files+=("/work/${f#"$ROOT/"}"); done
   [ ${#files[@]} -gt 0 ] || die "no .hurl files in $dir"
   note "stage $stage: ${#files[@]} files, app $APP_URL, run=$run"
+  ! hurl_writes "$dir"/*.hurl || mark_touched tests
   # shellcheck disable=SC2046
   docker run --rm $(docker_net_args) -v "$ROOT/tracks:/work/tracks:ro" "$HURL_IMAGE" \
     --test --jobs 1 --color --error-format long --max-time "${POLY_REQUEST_TIMEOUT:-10}" "${verbose[@]}" \
@@ -1096,7 +1136,7 @@ cmd_solve() {
   local id="" stage=1
   while [ $# -gt 0 ]; do
     case "$1" in
-      --stage) stage="${2:-}"; shift 2 || die "--stage: 1 or 2" ;;
+      --stage) stage="${2:-}"; shift 2 || die "$1 needs a value" ;;
       -*)      die "usage: poly solve <lab> [--stage 2]" ;;
       *)       id="$1"; shift ;;
     esac
@@ -1142,6 +1182,15 @@ lint_steps() (
   return $bad
 )
 
+# lab.yaml is read here without a YAML library, but it has to be YAML for everybody else: a value that YAML would read
+# in another way has to be in double quotes
+lint_yaml() {
+  local bad
+  bad=$(grep -nE '^ *(- )?[a-z]+: *[^" ]' "$1/lab.yaml" | grep -E "^[0-9]+: *(- )?[a-z]+: *([][{}&*!|>'%@\`#,?-]|.*(: | #|:\$))"
+        grep -nE '^ *(- )?[a-z]+: *"' "$1/lab.yaml" | grep -vE '^[0-9]+: *(- )?[a-z]+: *"[^"\\]*"$')
+  [ -z "$bad" ] || { warn "${1#"$ROOT/"}/lab.yaml: not valid YAML, put the value in double quotes (no quotes or backslashes inside): $bad"; return 1; }
+}
+
 cmd_lint() {
   local errors=0 lab f
   for lab in "$ROOT"/tracks/*/[0-9][0-9]-*/; do   # labs are NN-name; other folders (stage2/) are shared files
@@ -1167,6 +1216,7 @@ for step in json.loads((lab / "fixtures/seed.json").read_text()):
 PY
     fi
     if [ -f "$lab/lab.yaml" ]; then
+      lint_yaml "$lab" || errors=$((errors+1))
       lint_steps "$lab" || errors=$((errors+1))
     else
       warn "${lab#"$ROOT/"}: no lab.yaml — poly check will not work"; errors=$((errors+1))
@@ -1200,7 +1250,8 @@ load_steps() {
   while IFS=$'\x1f' read -r id title goal tests seed; do
     S_ID+=("$id"); S_TITLE+=("$title"); S_GOAL+=("$goal"); S_TESTS+=("$tests"); S_SEED+=("$seed")
   done < <(awk -v FS='\n' '
-    function flush() { if (id != "") printf "%s\x1f%s\x1f%s\x1f%s\x1f%s\n", id, title, goal, tests, seed }
+    function plain(s) { if (s ~ /^".*"$/) s = substr(s, 2, length(s) - 2); return s }
+    function flush() { if (id != "") printf "%s\x1f%s\x1f%s\x1f%s\x1f%s\n", id, plain(title), plain(goal), plain(tests), plain(seed) }
     /^  - id:/      { flush(); id=$0; sub(/^  - id: */, "", id); title=goal=tests=seed=""; next }
     /^    title:/   { title=$0; sub(/^    title: */, "", title); next }
     /^    goal:/    { goal=$0;  sub(/^    goal: */, "", goal); next }
@@ -1279,7 +1330,6 @@ run_step() {
   local lab="$1" out="$2" run="$3"; shift 3
   local kind names t files total=0 n rc=0 mode
   : > "$out"
-  is_incident "$lab" || mark_touched tests      # an incident has its own database
   while read -r kind names; do
     if [ "$kind" = crash ]; then app_crash >> "$out" 2>&1 || { echo "the service did not come back after a kill" >> "$out"; rc=1; break; }; continue; fi
     if [ "$kind" = load ]; then
@@ -1291,7 +1341,10 @@ run_step() {
     [ "$kind" = seq ] || [ "$kind" = par ] || [ "$kind" = missing ] || { echo "lab.yaml: cannot read the tests of this step" > "$out"; return 2; }
     [ "$kind" = missing ] && { echo "lab.yaml: no tests/stage1/$names.hurl" > "$out"; return 2; }
     files=()
-    for t in $names; do files+=("/work/${lab#"$ROOT/"}/tests/stage1/$t.hurl"); done
+    for t in $names; do
+      files+=("/work/${lab#"$ROOT/"}/tests/stage1/$t.hurl")
+      is_incident "$lab" || ! hurl_writes "$lab/tests/stage1/$t.hurl" || mark_touched tests      # an incident has its own database
+    done
     if [ "$kind" = par ]; then mode=(--parallel --jobs "${POLY_RACE_JOBS:-16}"); else mode=(--jobs 1); fi
     # shellcheck disable=SC2046
     docker run --rm $(docker_net_args) -v "$ROOT/tracks:/work/tracks:ro" "$HURL_IMAGE" \
@@ -1335,7 +1388,15 @@ cmd_check() {
   local lab; lab=$(current_lab "$id") || exit 1
   [ $all -eq 0 ] || ! is_incident "$lab" || die "every incident has a service of its own: poly check without --all"
   if [ $all -eq 1 ]; then      # the labs share one service: every lab of the theme up to this one
-    local l
+    local l k need=" "
+    require_docker
+    for l in "$(dirname "$lab")"/[0-9][0-9]-*/; do      # what the labs before this one need: `poly start` has brought up this lab's only
+      need="$need$(lab_requires "${l%/}") "; [ "${l%/}" != "$lab" ] || break
+    done
+    for k in "${MOCKS[@]}"; do [[ "$need" != *" $k "* ]] || is_running "$k" || svc_up "$k"; done
+    for k in cache queue; do
+      [[ "$need" != *" $k "* ]] || [ -n "$(running_of $k)" ] || warn "a lab before this one asks for a $k and none is running: if your service uses it, ./poly $k up"
+    done
     for l in "$(dirname "$lab")"/[0-9][0-9]-*/; do
       l="${l%/}"
       cmd_check "${l#"$ROOT/tracks/"}" "${pass[@]}" || return 1
@@ -1347,7 +1408,7 @@ cmd_check() {
   fi
   local lab_id="${lab#"$ROOT/tracks/"}" title n i
   load_steps "$lab"; n=${#S_ID[@]}
-  title=$(sed -n 's/^title: *//p' "$lab/lab.yaml" | head -1)
+  title=$(lab_field "$lab" title)
   require_docker
 
   if is_incident "$lab"; then
@@ -1676,6 +1737,7 @@ EOF
 }
 
 # ───────────────────────── dispatch ─────────────────────────
+[ "${BASH_SOURCE[0]}" = "$0" ] || return 0      # sourced by the tests of the runner (tests/)
 case "${1:-help}" in
   start)  shift; cmd_start "$@" ;;
   stop)   shift; cmd_db down "$@" ;;

@@ -101,13 +101,25 @@ WHERE x.id = u.id AND u.likes_received <> x.n;
 ```
 
 **Code first, data second.** The developer in May corrected the data only. And "code first" means *all* copies: during a rolling deploy the old copy is still running, reads 10, and writes its 11 over your
-corrected 57. Our runner stops both copies before it starts the new ones, so the checks cannot see this; your production does not. Two releases: the repaired code, then the migration of the data.
+corrected 57. Our runner stops both copies before it starts the new ones and migrates before the service listens, so one release is enough here and the checks cannot see the difference. Your production does not stop.
 
-**On a live table** (the checks cannot see this either: here the migration runs before the service listens):
+**On a live service the order has a hole in it.** The final code needs the constraint; the constraint needs data without duplicates; the data stays clean only under repaired code. And `ON CONFLICT DO NOTHING` **without
+the unique index is no protection at all**: there is nothing to conflict with, so both inserts succeed ✔, silently. (Name the target, `ON CONFLICT (post_id, user_id) DO NOTHING`, and PostgreSQL
+refuses to run it without the index ✔. Better an error in the first minute than duplicates for a week.) So there is a release in between, whose code is right on the **old** schema:
 
-- step 2 blocks all writes to `likes` while it builds the index. `CREATE UNIQUE INDEX CONCURRENTLY`, then `ADD CONSTRAINT … UNIQUE USING INDEX`; new duplicates may appear between steps 1 and 2, so be ready to
-  repeat them;
-- step 3 counts with the snapshot of its start and overwrites likes that arrive meanwhile: you would be making the same bug as a migration. Post by post: lock the row, count **in the next statement**, write, commit. In batches, with pauses.
+| | What | Why it is safe |
+|---|---|---|
+| 1 | Release A: every like, unlike, comment and deletion first locks the post, `SELECT … FROM posts WHERE id = … FOR NO KEY UPDATE`, and **in the next statement** looks whether the like is there; then inserts or deletes, then changes the counters relatively | the lock makes "check, then act" right without a constraint, at `READ COMMITTED`. The price: all likes of one post wait for each other, for a few days |
+| 2 | Wait until the **last** old copy is gone | an old copy ignores the lock and writes constants. Until then the data still goes wrong, and repairing it is useless |
+| 3 | Delete the duplicates, then `CREATE UNIQUE INDEX CONCURRENTLY`, then `ADD CONSTRAINT … UNIQUE USING INDEX` | release A makes no new duplicates. If the index fails, somebody still does: drop the `INVALID` index and look for them |
+| 4 | Recount, post by post | see below |
+| 5 | Release B: `INSERT … ON CONFLICT (post_id, user_id) DO NOTHING RETURNING id`, **still with the lock** | the constraint is there, and A and B queue at the same lock |
+| 6 | When the last copy of A is gone, release C: without the lock | B does not need it. Without step 5 in between, the copies lock in a different order: A holds the post and waits for the like that C has inserted, C waits for the post. ✔ `deadlock detected` |
+
+Details of steps 3 and 4:
+
+- a plain `ADD CONSTRAINT … UNIQUE` blocks all writes to `likes` while it builds the index: hence `CONCURRENTLY` (which does not run inside a transaction: your migration tool has to know that);
+- the recount above counts with the snapshot of its start and overwrites likes that arrive meanwhile: you would be making the same bug as a migration. Post by post: lock the row, count **in the next statement**, write, commit. In batches, with pauses.
 
 ## 6. Left for you
 

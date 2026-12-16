@@ -8,10 +8,11 @@ Your service calls it:
     → 500 / 503, or a slow answer         when the gateway is told to fail (see mode)
 
 Tests and you control and inspect it:
-    PUT  /_mock/mode  {"fail_first": 0, "fail": "before"|"after", "delay_ms": 0, "down": false}
+    PUT  /_mock/mode  {"fail_first": 0, "fail": "before"|"after", "delay_ms": 0, "delay": "before"|"after", "down": false}
          fail_first N  the first N attempts of every key fail with 500;
                        "before" — nothing is delivered; "after" — delivered, but the answer is still 500
-         delay_ms      answer every attempt this much later
+         delay_ms      answer every attempt this much later;
+                       "before" — the push is delivered after the delay; "after" — at once, only the answer is late
          down          answer 503 to everything
     GET  /_mock/mode
     GET  /_mock/pushes?user_id=...   {"delivered": [...], "attempts": N, "rejected": N}
@@ -21,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
 LOCK = threading.Lock()
-DEFAULT = {"fail_first": 0, "fail": "before", "delay_ms": 0, "down": False}
+DEFAULT = {"fail_first": 0, "fail": "before", "delay_ms": 0, "delay": "before", "down": False}
 MODE = dict(DEFAULT)
 DELIVERED = {}          # key -> push
 TRIES = {}              # key -> attempts so far
@@ -38,8 +39,12 @@ class H(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(raw)))
-        self.end_headers()
-        self.wfile.write(raw)
+        try:
+            self.end_headers()
+            self.wfile.write(raw)
+        except ConnectionError:      # the client gave up or was killed while it waited
+            self.close_connection = True
+            print(f"{now()} nobody read the answer {code}", flush=True)
 
     def body(self):
         n = int(self.headers.get("Content-Length") or 0)
@@ -76,7 +81,8 @@ class H(BaseHTTPRequestHandler):
         uid = b.get("user_id") if isinstance(b, dict) else None
         with LOCK:
             st = PER_USER.setdefault(uid, {"attempts": 0, "rejected": 0}); st["attempts"] += 1
-        if mode["delay_ms"]: time.sleep(mode["delay_ms"] / 1000)
+        pause = mode["delay_ms"] / 1000
+        if pause and mode["delay"] != "after": time.sleep(pause)
         if mode["down"]:
             print(f"{now()} 503 down        key={key}", flush=True)
             return self.send(503, {"error": "gateway unavailable"})
@@ -93,6 +99,7 @@ class H(BaseHTTPRequestHandler):
                 fresh = True
             else:
                 fresh = False
+        if pause and mode["delay"] == "after": time.sleep(pause)
         if failing:
             print(f"{now()} 500 fail {mode['fail']:6} key={key} try={n}", flush=True)
             return self.send(500, {"error": "internal error"})

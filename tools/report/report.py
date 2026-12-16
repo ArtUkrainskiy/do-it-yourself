@@ -68,19 +68,19 @@ COMPARABLE = [("engine", "the DB"), ("dataset", "the dataset"), ("dataset_finger
               ("t0", "the import (T0)"), ("rates", "the steps"), ("step", "the step length"), ("warmup", "the warm-up"),
               ("load_seed", "the load seed"), ("load_scripts", "the load scripts (lib.js, stage2.js)"),
               ("k6", "the k6 limits"), ("machine", "the machine"), ("db_config", "the DB settings"),
-              ("db_container", "the DB container limits")]
+              ("db_container", "the DB container limits"), ("snapshot", "the snapshot they started from")]
 
 def compat(meta, other_meta):
     """What differs between two runs, besides the service itself."""
     out = []
     for k, what in COMPARABLE:
         a, b = meta.get(k), other_meta.get(k)
-        if a is None and b is None: continue
+        if a is None and b is None or k == "snapshot" and not (a and b): continue      # a missing snapshot is reported below
         if a is None or b is None: out.append(f"{what}: known for one run only (older run?)")
         elif a != b: out.append(f"{what} differ ({b!r} vs {a!r})")
     for m, which in ((other_meta, "the other run"), (meta, "this run")):
         if m.get("status") not in (None, "complete"): out.append(f"{which} did not complete ({m.get('status')})")
-        if not m.get("snapshot"): out.append(f"{which} did not start from a restored snapshot: earlier runs may have added data")
+        if not m.get("snapshot"): out.append(f"{which} did not start from a freshly restored snapshot: an import, earlier runs or tests may have changed the data")
     return out
 
 def text(run, steps, db, dock, meta, other=None, warnings=None):
