@@ -18,7 +18,8 @@ info:
     ## How fast
 
     A page of the feed within 200 ms, for **every** reader: one who follows nobody, three, 50 or 3,000 people. Also at 40 feeds and 20
-    profiles a second (95% of the answers).
+    profiles a second (95% of the answers). The checks count the work of the database instead and give the load 500 ms: your computer is
+    not our server.
 servers:
   - url: http://localhost:8080
 paths:

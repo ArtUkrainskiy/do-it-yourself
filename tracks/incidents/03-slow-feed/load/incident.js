@@ -3,7 +3,7 @@
 import http from "k6/http";
 import exec from "k6/execution";
 
-const CHECK = __ENV.MODE === "check", BASE = __ENV.BASE_URL, LIMIT = 200;
+const CHECK = __ENV.MODE === "check", BASE = __ENV.BASE_URL, LIMIT = 500;
 const KINDS = {      // the share of the feeds, the readers, and what they are
   ordinary: [0.35, 10001, 14800, "follows 50 authors"],
   heavy: [0.05, 5001, 5020, "follows 3,000 authors"],

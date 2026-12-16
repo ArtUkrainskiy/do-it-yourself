@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 from support import GATEWAY_INCIDENT, LIKES, RunnerCase, net, services, shell, state
 
-from runner import incident, labs, solution, testing
+from runner import engines, incident, labs, solution, testing
 from runner.commands import check, infra, watch
 from runner.errors import PolyError
 
@@ -257,6 +257,24 @@ class Incident(RunnerCase):
         self.assertFalse(testing.run_step(GATEWAY_INCIDENT, step, "r1", []).passed)
         self.shell.on("incident.js", out="906 requests, 0 failed\n")
         self.assertEqual(testing.run_step(GATEWAY_INCIDENT, step, "r1", []).requests, 906)
+
+    def test_right_answers_may_cost_too_much(self):
+        step = labs.find("incidents/03").steps[1]
+        for after, passed, text in ((100 + 3 * step.reads, True, ""), (103 + 3 * step.reads, False, "reads 10,001 pages"), (5, False, "was reset")):
+            with self.subTest(after):
+                counted = iter((100, after))
+                self.shell.on(HURL, out=GREEN)
+                self.replace(engines.Postgres, "pages_read", lambda db, name, counted=counted: next(counted))
+                outcome = testing.run_step(labs.find("incidents/03"), step, "r1", [])
+                self.assertEqual(outcome.passed, passed)
+                self.assertIn(text, outcome.output)
+
+    def test_wrong_answers_are_shown_whatever_they_cost(self):
+        self.shell.on("pg_stat_statements", out="100\n")
+        self.shell.on(HURL, out=RED, code=4)
+        outcome = testing.run_step(labs.find("incidents/03"), labs.find("incidents/03").steps[1], "r1", [])
+        self.assertIn("Assert status code", outcome.output)
+        self.assertNotIn("pages", outcome.output)
 
 
 class Services(RunnerCase):

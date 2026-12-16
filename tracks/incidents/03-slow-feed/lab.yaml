@@ -1,4 +1,6 @@
 # An incident: the service is given, the learner repairs it. Format: see tracks/incidents/01-slow-gateway/lab.yaml.
+# `reads`: how many pages of the database (8 KB) one request may read, on average over the tests of the step. Unlike a time it is the
+# same on every machine. The repaired service reads about 1,000 in `ordinary`, the given one 100,000.
 # `@load` in `tests:` runs load/incident.js with MODE=check (k6, capped): the step is green if its thresholds hold.
 title: The feed is slow since Monday
 requires: db
@@ -13,13 +15,16 @@ steps:
     tests: 10-contract
   - id: ordinary
     title: An ordinary reader
-    goal: Somebody who follows 50 authors gets a page of the feed, and the next one, within 200 ms.
+    goal: Somebody who follows 50 authors gets a page of the feed, and the next one, without reading half of the database.
     tests: 20-ordinary
+    reads: 10000
   - id: others
     title: Every reader
-    goal: Those who follow 3,000 authors, three silent ones, or nobody yet get their feed within 200 ms too.
+    goal: Those who follow 3,000 authors, three silent ones, or nobody yet get their feed at a fair price too.
     tests: 30-others
+    reads: 100000
   - id: load
     title: Monday, 9 in the morning
-    goal: 40 feeds and 20 profiles a second for 15 s, all kinds of readers. 95% of the answers within 200 ms, no errors.
-    tests: "@load"
+    goal: 40 feeds and 20 profiles a second for 15 s, all kinds of readers. 95% of the answers within half a second, no errors. And an answer with nothing in it costs next to nothing.
+    tests: "@load 40-almost-nothing"
+    reads: 1000

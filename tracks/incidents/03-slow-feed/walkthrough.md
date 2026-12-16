@@ -120,6 +120,9 @@ CREATE UNIQUE INDEX users_by_lower ON users (lower(username));
 An index on `username` does not help a condition on `lower(username)`: it is sorted by something else. And it has to be `UNIQUE`: since 1.14 `Anna` and `anna` are one person, but the service only looks before it inserts, and two registrations at the same time
 both find nothing (incident 02 is about that). The old `UNIQUE (username)` would let them both in.
 
+The check sees this in two ways. The load of step 4 depends on your machine: a fast one may carry it even without the index. The pages do not: an empty
+feed reads about 2,800 pages without the index and a dozen with it (✔), and the limit is 1,000.
+
 ## 6. Before you do it in production
 
 - `CREATE INDEX` blocks writes to the table while it runs: ✔ 0.3 and 0.9 s here, minutes on a big table. `CREATE INDEX CONCURRENTLY` does not, but it cannot run in a transaction, and our `migrate()` opens one; when it fails, it leaves an invalid index behind that you have

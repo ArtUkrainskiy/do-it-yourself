@@ -1,18 +1,12 @@
-# People who follow 50 authors: the right posts, and within 200 ms.
+# People who follow 50 authors: the right posts. What they cost is checked by `reads` in lab.yaml.
 
 # three pages
-# (the first request only warms the cache)
-GET {{host}}/feed
-X-Viewer: user_10001
-HTTP 200
-
 GET {{host}}/feed
 X-Viewer: user_10001
 HTTP 200
 [Captures]
 next: jsonpath "$.next_cursor"
 [Asserts]
-duration < 200
 jsonpath "$.items" count == 20
 jsonpath "$.items[0].text" == "post number 78 and some more words and some more words and some more words and some more words and some more words and some more words"
 jsonpath "$.items[0].author.username" == "user_171"
@@ -29,7 +23,6 @@ HTTP 200
 [Captures]
 next: jsonpath "$.next_cursor"
 [Asserts]
-duration < 200
 jsonpath "$.items" count == 20
 jsonpath "$.items[0].text" == "post number 1884 and some more words and some more words and some more words and some more words"
 jsonpath "$.items[0].author.username" == "user_566"
@@ -46,7 +39,6 @@ HTTP 200
 [Captures]
 next: jsonpath "$.next_cursor"
 [Asserts]
-duration < 200
 jsonpath "$.items" count == 20
 jsonpath "$.items[0].text" == "post number 2734 and some more words and some more words and some more words and some more words and some more words and some more words"
 jsonpath "$.items[0].author.username" == "user_1988"
@@ -58,18 +50,12 @@ jsonpath "$.items[19].text" == "post number 4267 and some more words and some mo
 jsonpath "$.items[19].author.username" == "user_92"
 
 # somebody else
-# (the first request only warms the cache)
-GET {{host}}/feed
-X-Viewer: user_12345
-HTTP 200
-
 GET {{host}}/feed
 X-Viewer: user_12345
 HTTP 200
 [Captures]
 next: jsonpath "$.next_cursor"
 [Asserts]
-duration < 200
 jsonpath "$.items" count == 20
 jsonpath "$.items[0].text" == "post number 13 and some more words and some more words and some more words and some more words and some more words"
 jsonpath "$.items[0].author.username" == "user_5"
@@ -86,7 +72,6 @@ HTTP 200
 [Captures]
 next: jsonpath "$.next_cursor"
 [Asserts]
-duration < 200
 jsonpath "$.items" count == 20
 jsonpath "$.items[0].text" == "post number 1321 and some more words"
 jsonpath "$.items[0].author.username" == "user_716"
@@ -98,18 +83,12 @@ jsonpath "$.items[19].text" == "post number 2573 and some more words and some mo
 jsonpath "$.items[19].author.username" == "user_163"
 
 # and one more
-# (the first request only warms the cache)
-GET {{host}}/feed
-X-Viewer: User_14000
-HTTP 200
-
 GET {{host}}/feed
 X-Viewer: User_14000
 HTTP 200
 [Captures]
 next: jsonpath "$.next_cursor"
 [Asserts]
-duration < 200
 jsonpath "$.items" count == 20
 jsonpath "$.items[0].text" == "post number 73 and some more words"
 jsonpath "$.items[0].author.username" == "user_55"
@@ -126,7 +105,6 @@ HTTP 200
 [Captures]
 next: jsonpath "$.next_cursor"
 [Asserts]
-duration < 200
 jsonpath "$.items" count == 20
 jsonpath "$.items[0].text" == "post number 1840"
 jsonpath "$.items[0].author.username" == "user_134"

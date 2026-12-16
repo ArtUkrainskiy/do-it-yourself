@@ -89,6 +89,9 @@ python3 -m unittest discover tests -k restore        # only the tests with this 
 (3 to 5 minutes; it deletes the databases of the incidents). GitHub Actions (`.github/workflows/ci.yml`) runs all of it on every
 push: the tests on Python 3.9 and 3.14, `poly lint`, `ruff check`, `mypy`, the OpenAPI contracts, the smoke test.
 
+A step of an incident may limit its work: `reads: 10000` in `lab.yaml` is the pages of the database that one request may read on average. It is
+counted by `pg_stat_statements`, so it is the same on every machine; a limit in milliseconds is not.
+
 Docker is replaced by a fake at the only door (`tests/support.py: FakeShell`): a test says what a command answers and looks at what
 was run and in which order. The volume copies and `shell.py` are tested with real programs; without Docker the first are skipped.
 

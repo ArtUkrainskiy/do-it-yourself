@@ -75,8 +75,11 @@ You may change everything except [the API](contract/openapi.yaml).
 | # | Step | What |
 |---|---|---|
 | 1 | contract | everything of 1.14 works, and whatever happens is in the feed at once |
-| 2 | ordinary | readers who follow 50 authors: the right posts, each page within 200 ms |
-| 3 | others | the same for 3,000 authors, three silent ones, and nobody |
-| 4 | load | 40 feeds and 20 profiles a second for 15 s: 95% within 200 ms, no errors (k6, capped) |
+| 2 | ordinary | readers who follow 50 authors: the right posts, and at most 10,000 pages of the database read per request |
+| 3 | others | the same for 3,000 authors, three silent ones, and nobody: at most 100,000 pages |
+| 4 | load | 40 feeds and 20 profiles a second for 15 s: 95% within 500 ms, no errors (k6, capped); then an empty feed and an empty profile: at most 1,000 pages |
 
-The limits leave a right repair a lot of room. Close other heavy programs anyway: step 4 measures your machine as well.
+A page is 8 KB that a statement reads, from the cache or the disk (`shared_blks_hit + shared_blks_read` in `pg_stat_statements`, *Buffers* in
+`EXPLAIN`). Why not milliseconds? A fast computer hides a bad query, a slow one spoils a good one; the pages are the same on both. The limits are
+averages over the requests of the step, and they leave a right repair a lot of room. Do not reset `pg_stat_statements` while `./poly check` runs.
+Close other heavy programs for step 4: its load measures your machine as well.

@@ -1,6 +1,7 @@
 """Runs the contract tests: the groups of a step in Hurl containers, with a kill or a load in between (incidents)."""
 from __future__ import annotations
 
+import logging
 import re
 import time
 from dataclasses import dataclass
@@ -8,8 +9,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Sequence
 
-from . import config, docker, incident, services, shell, state
+from . import config, docker, engines, incident, services, shell, state
 from .labs import Group, Lab, Step
+
+log = logging.getLogger("poly.testing")
 
 WRITES = re.compile(r"^(POST|PUT|PATCH|DELETE) ", re.MULTILINE)
 EXECUTED = re.compile(r"^Executed requests: *(\d+).*\n?", re.MULTILINE)      # the summary of hurl --test
@@ -40,12 +43,34 @@ def run_step(lab: Lab, step: Step, run_id: str, options: Sequence[str]) -> Outco
     """Runs the groups of a step and stops at the first one that fails. `options` go to hurl."""
     output, requests = [], 0
     for group in step.groups(lab.tests):
-        outcome = _run_group(lab, group, run_id, options)
+        if step.reads is not None and group.kind == Group.SEQUENCE:
+            outcome = _run_and_count_reads(lab, group, step.reads, run_id, options)
+        else:
+            outcome = _run_group(lab, group, run_id, options)
         output.append(outcome.output)
         requests += outcome.requests
         if not outcome.passed:
             return Outcome(False, requests, "".join(output))
     return Outcome(True, requests, "".join(output))
+
+
+def _run_and_count_reads(lab: Lab, group: Group, limit: int, run_id: str, options: Sequence[str]) -> Outcome:
+    """Right answers are not enough: they must not cost too much. Time would depend on the machine, the number of pages does not."""
+    postgres, database = engines.postgres(), incident.database(lab)
+    before = postgres.pages_read(database)
+    outcome = _run_group(lab, group, run_id, options)
+    if not outcome.passed:
+        return outcome
+    reads = (postgres.pages_read(database) - before) // outcome.requests
+    if reads < 0:                    # somebody has called pg_stat_statements_reset() meanwhile
+        return Outcome(False, outcome.requests, "pg_stat_statements was reset during the check: the pages cannot be counted. Run it again.\n")
+    log.info("%d pages per request, the limit is %d", reads, limit)
+    if reads <= limit:
+        return outcome
+    return Outcome(False, outcome.requests, outcome.output + (
+        f"The answers are right, but one request reads {reads:,} pages of the database on average (8 KB each, from the cache or the disk).\n"
+        f"The limit is {limit:,}. It does not depend on the speed of your machine. Which statements read them? ./poly app shell:\n"
+        "  SELECT calls, shared_blks_hit + shared_blks_read AS pages, query FROM pg_stat_statements ORDER BY pages DESC LIMIT 5;\n"))
 
 
 def _run_group(lab: Lab, group: Group, run_id: str, options: Sequence[str]) -> Outcome:

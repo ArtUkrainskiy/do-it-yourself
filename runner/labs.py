@@ -14,7 +14,7 @@ from . import config, services
 from .errors import PolyError
 
 LAB_FIELDS = {"title", "requires", "engine", "service", "database", "copies", "reproduce", "steps"}
-STEP_FIELDS = {"id", "title", "goal", "tests", "seed"}
+STEP_FIELDS = {"id", "title", "goal", "tests", "seed", "reads"}
 _LINE = re.compile(r"(?P<indent> *)(?P<dash>- )?(?P<key>[a-z]+):(?: +(?P<value>.*))?")
 
 
@@ -38,6 +38,7 @@ class Step:
     goal: str
     tests: str                       # as it is written in lab.yaml
     seed: tuple[str, ...] = ()       # the fixture files to load before the step
+    reads: Optional[int] = None      # of an incident: how many pages of the database one request may read, on average
 
     def groups(self, folder: Path) -> list[Group]:
         """The tests in the order they run. `tests: a [race/*] b @crash c` is: a, then race/* together, then b, a kill, c."""
@@ -195,7 +196,11 @@ def _step(values: dict[str, str], name: str) -> Step:
     missing = [key for key in ("id", "title", "goal", "tests") if not values.get(key)]
     if missing:
         raise LabError(f"{name}: step {values.get('id', '?')} has no {', '.join(missing)}")
-    return Step(values["id"], values["title"], values["goal"], values["tests"], tuple(values.get("seed", "").split()))
+    reads = values.get("reads")
+    if reads is not None and not reads.isdigit():
+        raise LabError(f"{name}: step {values['id']}: reads is a number of pages (got: {reads})")
+    return Step(values["id"], values["title"], values["goal"], values["tests"], tuple(values.get("seed", "").split()),
+                int(reads) if reads else None)
 
 
 def _plain(value: str, where: str) -> str:

@@ -77,6 +77,13 @@ class Postgres(Engine):
     def start_statistics(self) -> None:
         self.psql("SELECT pg_stat_statements_reset()")
 
+    def pages_read(self, database: str) -> int:
+        """Pages of 8 KB that the statements in this database have read so far, from the cache or the disk: the work they were,
+        however fast the machine is. Only the difference of two calls means something."""
+        return int(self.psql(f"""
+            SELECT coalesce(sum(shared_blks_hit + shared_blks_read + local_blks_hit + local_blks_read + temp_blks_read), 0)
+            FROM pg_stat_statements WHERE dbid = (SELECT oid FROM pg_database WHERE datname = '{database}')"""))
+
     def statistics(self, before: None) -> dict:
         return json.loads(self.psql(f"""
             WITH s AS (SELECT * FROM pg_stat_statements WHERE dbid = (SELECT oid FROM pg_database WHERE datname = '{DATABASE}')
