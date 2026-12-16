@@ -1,0 +1,238 @@
+"""poly snapshot save | restore | list | rm: the data of the running DB (and of the broker), copied while they are stopped
+
+A snapshot is a folder .poly/snapshots/<name>/: an archive per service, the state of the import (it goes with the data: T0,
+the fingerprint of the dataset) and `meta`, written last."""
+from __future__ import annotations
+
+import re
+import shutil
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Optional
+
+from .. import config, docker, engines, services, shell, state, volumes
+from ..console import note, ok, say, warn
+from ..errors import PolyError
+from ..services import CACHE, DB, QUEUE, Service
+from . import infra
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    name: str
+
+    @property
+    def folder(self) -> Path:
+        return config.POLY_DIR / "snapshots" / self.name
+
+    @property
+    def meta_file(self) -> Path:
+        return self.folder / "meta"
+
+    def archive(self, service: Service) -> Path:
+        return self.folder / f"{service.name}.tar.gz"
+
+    @property
+    def meta(self) -> dict[str, str]:
+        """saved (when), services (names), import (the file of its state)"""
+        return dict(line.split("=", 1) for line in self.meta_file.read_text().splitlines() if "=" in line)
+
+    @property
+    def services(self) -> list[Service]:
+        return [services.ALL[name] for name in self.meta["services"].split()]
+
+    @property
+    def import_states(self) -> list[Path]:
+        return sorted(self.folder.glob("*.json"))
+
+    @property
+    def size(self) -> str:
+        total = sum(file.stat().st_size for file in self.folder.iterdir())
+        return f"{total / 1e9:.1f} GB" if total >= 1e9 else f"{total / 1e6:.0f} MB"
+
+
+def list_all() -> None:
+    found = [Snapshot(file.parent.name) for file in sorted((config.POLY_DIR / "snapshots").glob("*/meta"))]
+    if not found:
+        say("no snapshots")
+    for snapshot in found:
+        say(f"{snapshot.name:<40} {snapshot.size:>8}  {snapshot.meta['saved']}")
+
+
+def remove(name: str) -> None:
+    snapshot = _named(name)
+    if not snapshot.folder.is_dir():
+        raise PolyError(f"no snapshot {name}. See: ./poly snapshot list")
+    shutil.rmtree(snapshot.folder)
+    ok(f"removed {name}")
+
+
+def _named(name: Optional[str]) -> Snapshot:
+    """The default name says what is inside: theme-lab-scale-seed-engine[-broker] of the last import."""
+    if name:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
+            raise PolyError(f"a snapshot name is letters, digits, '.', '_', '-' (got: {name})")
+        return Snapshot(name)
+    engine = services.need(DB)
+    this = state.imported(engine)
+    if not this:
+        raise PolyError(f"nothing is imported into {engine.name}: give a name (./poly snapshot list), or ./poly import <lab>")
+    dataset, broker = this.dataset, services.running(QUEUE)
+    # the lab is in the name: an import for lab 03 holds more than one for lab 02
+    parts = [dataset.theme, f"{this.read().get('lab', 0):02d}", dataset.scale, dataset.seed, engine.name]
+    return Snapshot("-".join([*parts, broker.name] if broker else parts))
+
+
+# ── save ──
+def save(name: Optional[str]) -> None:
+    docker.require()
+    snapshot = _named(name)
+    if snapshot.folder.exists():
+        raise PolyError(f"snapshot {snapshot.name} exists: ./poly snapshot rm {snapshot.name}")
+    engine, broker = services.need(DB), services.running(QUEUE)
+    this = state.imported(engine)
+    if not this:
+        raise PolyError(f"no import state for {engine.name}: snapshot what ./poly import has loaded")
+    copied = [engine, *([broker] if broker else [])]               # the positions of the consumers have to match the DB
+    snapshot.folder.parent.mkdir(parents=True, exist_ok=True)
+    _require_room(copied, snapshot.folder.parent)
+    snapshot.folder.mkdir()
+    try:
+        shutil.copy(this.file, snapshot.folder)
+        note(f"stopping {_names(copied)} to copy their data")
+        try:
+            for service in copied:
+                services.stop(service)
+            for service in copied:
+                note(f"copying {service.volume}")
+                volumes.save(str(service.volume), snapshot.archive(service))
+            saved = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            snapshot.meta_file.write_text(f"saved={saved}\nservices={_names(copied)}\nimport={this.file.name}\n")
+        finally:
+            _start_again(copied)
+    except BaseException:            # Ctrl+C too
+        if snapshot.meta_file.exists():
+            note(f"the snapshot {snapshot.name} is complete")      # only the start has failed: it may be needed now
+        else:
+            shutil.rmtree(snapshot.folder)                         # half of a snapshot must not look like one
+        raise
+    ok(f"snapshot {snapshot.name}: {snapshot.size}")
+
+
+def _start_again(stopped: list[Service]) -> None:
+    """Starts all of them, even if one does not start."""
+    failed = []
+    for service in stopped:
+        try:
+            services.start_and_wait(service)
+        except PolyError as e:
+            failed.append(str(e))
+    if failed:
+        raise PolyError("\n".join(failed))
+
+
+def _require_room(copied: list[Service], folder: Path) -> None:
+    """An archive is smaller than its volume: asking for the size of the volume is safe."""
+    need = sum(volumes.size_kb(str(service.volume)) for service in copied) // 1024
+    free = shutil.disk_usage(folder).free // 1024 ** 2
+    if free <= need:
+        raise PolyError(f"not enough disk for the snapshot: {need} MB needed, {free} MB free")
+
+
+def _names(of: list[Service]) -> str:
+    return " ".join(service.name for service in of)
+
+
+# ── restore ──
+def restore(name: Optional[str]) -> None:
+    docker.require()
+    snapshot = _named(name)
+    if not snapshot.meta_file.exists():
+        raise PolyError(f"no snapshot {snapshot.name}. See: ./poly snapshot list")
+    for service in snapshot.services:
+        if not snapshot.archive(service).exists():
+            raise PolyError(f"snapshot {snapshot.name} has no {snapshot.archive(service).name}")
+        volumes.check(snapshot.archive(service))
+    has_postgres = services.ALL["postgres"] in snapshot.services
+    incidents = _incident_databases() if has_postgres else []
+    note(f"replacing the data of {_names(snapshot.services)} with snapshot {snapshot.name}")
+    _unpack(snapshot)                                              # until here the old data is whole
+    _replace(snapshot)
+    for service in snapshot.services:
+        _start_instead_of_others(service)
+    if has_postgres and (incidents or _incident_databases()):
+        warn("the databases of the incidents are in the same volume: they are as they were when the snapshot was saved, too "
+             "(a fresh one: ./poly app reset)")
+    if cache := services.running(CACHE):
+        infra.flush(cache)
+        note(f"cache {cache.name} flushed: it does not match the restored data")
+    ok(f"restored {snapshot.name} — restart your service (its in-memory state does not match the data any more)")
+
+
+def _unpack(snapshot: Snapshot) -> None:
+    """Stops the services and unpacks everything next to their data. If that fails, nothing has changed."""
+    were_running = [service for service in snapshot.services if services.is_running(service)]
+    try:
+        for service in were_running:
+            services.stop(service)
+        for service in snapshot.services:
+            note(f"unpacking {service.name}")
+            volumes.unpack(str(service.volume), snapshot.archive(service))
+    except BaseException:
+        note("stopped: putting everything back, nothing was changed")
+        try:
+            for service in snapshot.services:
+                _discard_unpacked(service)
+        finally:
+            _start_again(were_running)
+        raise
+
+
+def _discard_unpacked(service: Service) -> None:
+    try:
+        volumes.discard_unpacked(str(service.volume))
+    except PolyError as e:           # it takes room, no more: the next restore removes it
+        warn(str(e))
+
+
+def _replace(snapshot: Snapshot) -> None:
+    """The unpacked data takes the place of the old one, together with the state of its import."""
+    with shell.uninterrupted():
+        state.forget_import(service.name for service in snapshot.services)
+        try:
+            for service in snapshot.services:
+                volumes.replace_with_unpacked(str(service.volume))
+        except PolyError:
+            warn(f"stopped halfway: the data of {_names(snapshot.services)} may be incomplete. "
+                 f"Run it again: ./poly snapshot restore {snapshot.name}")
+            raise
+        _restore_import_state(snapshot)
+
+
+def _start_instead_of_others(service: Service) -> None:
+    other = services.running(service.kind)
+    if other and other != service:
+        services.stop(other)
+    services.start_and_wait(service)
+
+
+def _restore_import_state(snapshot: Snapshot) -> None:
+    if not snapshot.import_states:
+        warn("the snapshot has no import state (saved by an older poly): T0 of the data is unknown")
+    for saved in snapshot.import_states:
+        this = state.Import.from_file(saved)
+        state.write_whole(this.file, saved.read_text())
+        this.update(volume=state.volume_stamp(services.ALL[this.engine]))
+    for service in snapshot.services:        # with the time it was saved: another snapshot may get the same name later
+        state.mark_restored(service, f"{snapshot.name} ({snapshot.meta['saved']})")
+
+
+def _incident_databases() -> list[str]:
+    """Only for a warning."""
+    if not services.is_running(services.ALL["postgres"]):
+        return []
+    try:
+        return engines.postgres().databases("incident%")
+    except PolyError:                # a damaged DB may be the very reason for the restore
+        return []

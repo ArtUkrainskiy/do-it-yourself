@@ -3,3 +3,5 @@ solutions/
 *.local
 .idea/
 .poly/
+
+__pycache__/

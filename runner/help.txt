@@ -1,0 +1,81 @@
+poly — the sqlpolygon runner
+
+Getting started:
+  poly start <lab> [postgres|mysql|mongo] [valkey] [redpanda]
+                                      one command: start what the lab needs and show what to do
+  poly stop [--wipe]                  stop everything (data is kept unless --wipe)
+  poly setup [<service>...|all]       check the environment and pull images of the chosen services
+                                      (default: $POLY_DB) + tools; `poly start` pulls the rest
+  poly doctor                         check Docker, ports and the service
+  poly uninstall [--keep-images] [--yes]
+                                      remove everything: containers, DB data, images
+
+Status:
+  poly status                         what is running (DB, cache, queue) and how to connect
+
+Database (one engine at a time):
+  poly db up [postgres|mysql|mongo]   start the engine (stops the others; default $POLY_DB)
+  poly db down [--wipe]               stop it (--wipe also deletes the data)
+  poly db status                      what is running and how to connect
+  poly db url                         connection string for your app
+  poly db shell                       psql / mysql / mongosh in the running engine
+  poly db reset                       drop and recreate the `polygon` database
+  poly db logs [-f]                   server log (slow queries, plans, deadlocks)
+
+Cache and queue (labs that need them; `poly start` brings up what the lab needs):
+  poly cache up                       start the cache (Valkey)
+  poly queue up                       start the queue (Redpanda, the Kafka API)
+  poly cache|queue down               stop it
+  poly cache|queue url                connection address for your app
+  poly cache|queue shell              valkey-cli / a shell with rpk
+  poly cache|queue reset              empty it (cache: flush; queue: recreate with no data)
+
+Mocks of external systems (labs that need them):
+  poly mock up|down|url [push|search] a mock: the push gateway, the search cluster
+  poly mock logs [name] [-f]          every request it got
+  poly mock mode [name] ['{"fail_first": 2, "fail": "after"}']
+                                      show or set how it fails (fail_first, fail, delay_ms, delay, down)
+  poly mock reset [name]              forget everything it received
+
+Working on a lab (the lab is remembered by `poly start`):
+  poly check [lab] [-v] [--no-commit] run the lab's steps in order, stop at the first red one,
+                                      offer to commit when a new step turns green
+  poly check [lab] --all              this lab and every lab before it (they share one service)
+  poly watch [lab]                    keep checking: re-run on service restart or code change
+                                      ([r] re-run, [c] commit, [q] quit)
+
+Incidents (tracks/incidents: a ready-made service with a problem; `poly start incidents/01`):
+  poly reproduce                      show the problem: people use the app while something goes wrong
+  poly app restart|logs [2] [-f]|shell  the service: rebuild and restart, its log, psql in its database
+  poly app diff|reset|down            your changes; the data as before the incident (code kept); stop it
+  poly hint                           the next hint
+
+Labs:
+  poly labs                           list labs
+  poly seed <lab>                     load the reference data through YOUR API
+  poly test <lab> [--stage N] [--no-seed] [-v]
+                                      run the contract tests (Hurl) against your app
+  poly solve <lab> [--stage 2]        show the walkthrough of stage 1 or 2 (read it LAST)
+
+Stage 2 (volume and load, see the lab's README):
+  poly data <lab> [--scale s|m|l] [--seed N] [--force]
+                                      generate the history of the lab's theme (cached in .poly/data)
+  poly import <lab> [--scale s|m|l] [--seed N] [--jobs N]
+                                      send it to YOUR service through POST /import/... (resumes if interrupted)
+  poly verify                         compare the answers of your service with the imported data (read only);
+                                      after a load too: nothing lost, the counters agree with the lists
+  poly snapshot save [name]           copy the data of the running DB (and broker) — after import, once
+  poly snapshot restore [name]        put it back: a clean imported state in a minute instead of a new import
+                                      (needs room for both copies; the incidents' databases in PostgreSQL go back too)
+  poly snapshot list|rm <name>
+  poly load <lab> [--scale s] [--rates 10,20,40] [--step 30s] [--warmup 20s@10] [--label "what changed"] [--load-seed 1]
+                                      warm-up, then load in steps (k6, an open model); the report is saved
+  poly report [<run>|list] [--compare <run>]  a run's report (default: the last one); list: the runs and their labels
+  poly lint                           check that every lab has the required files
+
+Something went wrong:
+  poly --debug <command>              show every command it runs, its exit code and time (also: POLY_DEBUG=1)
+  .poly/log/poly.log                  the same, always written; how the runner is built: runner/README.md
+
+<lab> can be given in full or in part: social/01-profiles, social/01, 01-profiles.
+App URL: $POLY_APP_URL (default http://localhost:8080).

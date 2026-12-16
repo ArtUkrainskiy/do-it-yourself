@@ -10,7 +10,7 @@ Not a beginner course: it assumes you already write SQL. Built for practice and 
 
 ## Quick start
 
-All you need is **Docker** (with Compose v2) and **bash**. Hurl, the seeding scripts and the DBs run in containers;
+All you need is **Docker** (with Compose v2) and **Python 3.9+** (only its standard library). Hurl, the seeding scripts and the DBs run in containers;
 nothing else to install. Windows: run it from WSL2.
 
 ```bash
@@ -116,13 +116,16 @@ The plan and the open questions are in [BACKLOG.md](BACKLOG.md) (the author's wo
 ./poly solve <lab> [--stage 2]   walkthrough
 ```
 
+Something is wrong with the runner itself? `./poly --debug <command>` shows every command it runs; the same is always
+written to `.poly/log/poly.log`. More: [runner/README.md](runner/README.md).
+
 `./poly help` is the full reference. Settings (ports, default DB, the service URL) are in `.env`;
 the template is `.env.example`.
 
 ## How it is built
 
 ```
-poly, bin/poly           the runner
+poly, runner/            the runner, in Python; how it works and how to debug it: runner/README.md
 infra/compose.yml        PostgreSQL 17 / MySQL 8.4 / MongoDB 8.0 (replica set), equal CPU/RAM limits;
                          a cache, Valkey 8; a queue, Redpanda (Kafka API)
 infra/db/*               configs: pg_stat_statements + auto_explain, slow log + performance_schema, profiler

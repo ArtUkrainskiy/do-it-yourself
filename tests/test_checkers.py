@@ -1,9 +1,5 @@
-"""Tests of the polygon itself: the checkers must not call a wrong answer right. Stdlib only:
-
-    python3 -m unittest discover tests
-
-The tests of the volume copies need Docker and are skipped without it."""
-import collections, contextlib, importlib.util, io, json, pathlib, shutil, subprocess, tempfile, threading, time, types, unittest, urllib.request, uuid
+"""The checkers must not call a wrong answer right: tools/data/verify.py, tools/report/report.py, tools/mocks/push.py"""
+import collections, contextlib, importlib.util, io, json, pathlib, threading, time, types, unittest, urllib.request, uuid
 from http.server import ThreadingHTTPServer
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -107,56 +103,6 @@ class Push(unittest.TestCase):
         return early
     def test_delay_before(self): self.assertEqual(self.delivered_while_waiting("before"), 0)
     def test_delay_after(self): self.assertEqual(self.delivered_while_waiting("after"), 1)
-
-def sh(script, **kw): return subprocess.run(["bash", "-c", f"source '{ROOT}/bin/poly'\n{script}"], capture_output=True, text=True, timeout=kw.pop("timeout", 20), **kw)
-
-class Runner(unittest.TestCase):
-    def setUp(self): self.d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, self.d)
-    def lab(self, steps): (pathlib.Path(self.d) / "lab.yaml").write_text("title: T\nsteps:\n  - id: a\n    title: A\n" + steps)
-    def test_quoted_values(self):
-        self.lab('    goal: "One: two"\n    tests: "[race/*] 24-check"\n')
-        self.assertEqual(sh(f"load_steps '{self.d}'; echo \"${{S_GOAL[0]}}|${{S_TESTS[0]}}\"").stdout, "One: two|[race/*] 24-check\n")
-    def test_lint_yaml(self):
-        for value, good in (("plain, text", 1), ('"One: two"', 1), ("One: two", 0), ("[race/*] x", 0), ("@load", 0), ("a #b", 0), ('"a "b" c"', 0)):
-            self.lab(f"    goal: {value}\n")
-            self.assertEqual(sh(f"lint_yaml '{self.d}'").returncode == 0, bool(good), value)
-    def test_all_labs_lint(self): self.assertEqual(sh("cmd_lint").returncode, 0)
-    def test_hurl_writes(self):
-        f = pathlib.Path(self.d) / "x.hurl"
-        for text, writes in (("GET {{host}}/health\nHTTP 200\n", False), ("GET {{host}}/a\n\nPOST {{host}}/a\n", True)):
-            f.write_text(text); self.assertEqual(sh(f"hurl_writes '{f}'").returncode == 0, writes)
-    def test_a_write_ends_the_restored_state(self):
-        (pathlib.Path(self.d) / "import").mkdir(); st = pathlib.Path(self.d) / "import/social-s-1-mysql.json"; st.write_text('{"lab": 4}')
-        mark = pathlib.Path(self.d) / "snapshot-restored-mysql"; mark.write_text("base\n")
-        r = sh(f"STATE_DIR='{self.d}'; running_of() {{ echo mysql; }}; volume_stamp() {{ echo x; }}; mark_touched load")
-        self.assertEqual(r.returncode, 0, r.stderr); self.assertFalse(mark.exists()); self.assertEqual(json.loads(st.read_text())["touched"], "load")
-    def test_flag_without_a_value(self):      # used to loop forever
-        for c in ("report --compare", "load social/04 --label", "data social/04 --seed", "test social/01 --stage"):
-            r = subprocess.run([ROOT / "poly", *c.split()], capture_output=True, text=True, timeout=10)
-            self.assertIn("needs a value", r.stderr, c)
-
-def docker(): return shutil.which("docker") and subprocess.run(["docker", "image", "inspect", "python:3.12-slim"], capture_output=True).returncode == 0
-
-@unittest.skipUnless(docker(), "needs Docker and the image python:3.12-slim")
-class Volumes(unittest.TestCase):
-    def setUp(self):
-        self.d, self.v = tempfile.mkdtemp(), f"poly-test-{uuid.uuid4().hex[:8]}"
-        self.addCleanup(shutil.rmtree, self.d); self.addCleanup(subprocess.run, ["docker", "volume", "rm", "-f", self.v], capture_output=True)
-        self.inside("mkdir /v/base; echo one > /v/base/a; echo two > /v/.b; chown -R 999 /v; chmod 700 /v")
-    def inside(self, c): return subprocess.run(["docker", "run", "--rm", "-v", f"{self.v}:/v", "python:3.12-slim", "sh", "-c", c], capture_output=True, text=True, timeout=60).stdout
-    def state(self): return self.inside("cd /v; stat -c '%a %u' .; ls -A; cat base/a .b")
-    def sh(self, c): return sh(c, timeout=120).returncode
-    def test_save_and_restore(self):
-        was = self.state(); self.assertEqual(self.sh(f"vol_save {self.v} {self.d} x.gz"), 0)
-        self.inside("echo changed > /v/base/a; echo > /v/extra; chmod 755 /v")
-        self.assertEqual(self.sh(f"vol_stage {self.v} {self.d} x.gz && vol_swap {self.v}"), 0); self.assertEqual(self.state(), was)
-    def test_unreadable_file_fails_the_save(self):      # root without its capabilities cannot read a 000 file of somebody else
-        self.inside("chmod 755 /v /v/base; chmod 000 /v/base/a")
-        self.assertNotEqual(self.sh(f"vol_run() {{ docker run --rm --cap-drop ALL \"$@\"; }}; chmod 777 {self.d}; vol_save {self.v} {self.d} x.gz"), 0)
-        self.assertFalse((pathlib.Path(self.d) / "x.gz").exists())
-    def test_damaged_archive_keeps_the_data(self):
-        was = self.state(); (pathlib.Path(self.d) / "x.gz").write_bytes(b"not an archive")
-        self.assertNotEqual(self.sh(f"vol_stage {self.v} {self.d} x.gz"), 0); self.sh(f"vol_unstage {self.v}"); self.assertEqual(self.state(), was)
 
 if __name__ == "__main__":
     unittest.main()

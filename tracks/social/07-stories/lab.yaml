@@ -1,6 +1,6 @@
 # Steps of the lab: `./poly check` walks them in order and stops at the first red one.
 # Format: see tracks/social/01-profiles/lab.yaml. `requires:` — what `./poly start` brings up besides the DB.
-# Tests get times relative to the start of a step ({{ago_23h}}, {{in_10s}}, ...): see time_vars in bin/poly.
+# Tests get times relative to the start of a step ({{ago_23h}}, {{in_10s}}, ...): see MOMENTS in runner/testing.py.
 title: 24-hour stories
 requires: db push
 steps:

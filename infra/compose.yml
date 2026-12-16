@@ -3,10 +3,10 @@
 # One DB, one cache and one queue at a time (the `profiles` match the
 # service names). Use it through the runner rather than directly:
 #
-#   bin/poly db up postgres      # or mysql / mongo
-#   bin/poly cache up valkey
-#   bin/poly queue up redpanda
-#   bin/poly start social/05     # whatever the lab needs (`requires:` in lab.yaml)
+#   ./poly db up postgres       # or mysql / mongo
+#   ./poly cache up valkey
+#   ./poly queue up redpanda
+#   ./poly start social/05       # whatever the lab needs (`requires:` in lab.yaml)
 #
 # All engines get the SAME CPU and memory limits, otherwise comparing them
 # is not fair. Ports bind to 127.0.0.1 only and are offset from the
@@ -22,8 +22,8 @@
 #   search    http://127.0.0.1:18091/docs       (a mock search cluster, tools/mocks/search.py)
 #
 # Data is kept in named volumes `sqlpolygon-*` (it survives a restart).
-# Wipe it with `bin/poly db reset` (drops and recreates the database) or
-# `bin/poly db down --wipe` (removes the volume).
+# Wipe it with `./poly db reset` (drops and recreates the database) or
+# `./poly db down --wipe` (removes the volume).
 
 name: sqlpolygon
 

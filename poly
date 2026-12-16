@@ -1,3 +1,10 @@
-#!/usr/bin/env bash
-# Shortcut: ./poly <command>  (the runner lives in bin/poly)
-exec "$(dirname "${BASH_SOURCE[0]}")/bin/poly" "$@"
+#!/usr/bin/env python3
+"""./poly <command>: the runner of the polygon. Its code is in runner/, start with runner/README.md."""
+import sys
+
+if sys.version_info < (3, 9):
+    sys.exit("poly needs Python 3.9 or newer, this is " + sys.version.split()[0])
+
+from runner.cli import main  # noqa: E402  (after the check: an older Python cannot read it)
+
+sys.exit(main(sys.argv[1:]))
