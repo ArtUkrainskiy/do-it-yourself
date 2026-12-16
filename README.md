@@ -1,6 +1,6 @@
-# sqlpolygon
+# Tests are green
 
-[![CI](https://github.com/ArtUkrainskiy/do-it-yourself/actions/workflows/ci.yml/badge.svg)](https://github.com/ArtUkrainskiy/do-it-yourself/actions/workflows/ci.yml)
+[![CI](https://github.com/ArtUkrainskiy/testsaregreen/actions/workflows/ci.yml/badge.svg)](https://github.com/ArtUkrainskiy/testsaregreen/actions/workflows/ci.yml)
 
 A practice ground for **designing and optimising databases from an API contract**.
 
@@ -16,7 +16,7 @@ All you need is **Docker** (with Compose v2) and **Python 3.9+** (only its stand
 nothing else to install. Windows: run it from WSL2.
 
 ```bash
-git clone https://github.com/ArtUkrainskiy/do-it-yourself.git && cd do-it-yourself
+git clone https://github.com/ArtUkrainskiy/testsaregreen.git && cd testsaregreen
 
 ./poly setup postgres                # once: checks the environment, pulls the DB image + tools, creates .env
 ./poly start social/01               # starts the DB and shows the task
@@ -71,7 +71,7 @@ At the end: `./poly solve social/01` — the walkthrough and interview questions
 In **your own git repo inside `solutions/`** (the folder is in the polygon's `.gitignore`):
 
 ```bash
-git clone git@github.com:<you>/my-sqlpolygon-solutions.git solutions   # or: mkdir solutions && git -C solutions init
+git clone git@github.com:<you>/my-testsaregreen-solutions.git solutions   # or: mkdir solutions && git -C solutions init
 ```
 
 The commits after green steps go there. One repo for everything is fine — say, a folder per theme and DB
@@ -80,7 +80,7 @@ The commits after green steps go there. One repo for everything is fine — say,
 ### JetBrains
 
 Open the polygon root as the project: `solutions/` is picked up as a second git root. Ready-made run
-configurations are in `.run/` (the "sqlpolygon" folder in the Run menu): `poly check`, `poly check -v`, `poly watch`,
+configurations are in `.run/` (the "testsaregreen" folder in the Run menu): `poly check`, `poly check -v`, `poly watch`,
 `poly db up / shell / reset`. Paths in the errors (`tracks/.../12-interests.hurl:12`) are clickable.
 
 ## Themes

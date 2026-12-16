@@ -77,7 +77,7 @@ def uninstall(keep_images: bool, yes: bool) -> None:
     networks = docker.lines("network", "ls", "--filter", ours, "--format", "{{.Name}}")
     images = [] if keep_images else _removable_images()
     if not (containers or volumes or networks or images):
-        ok("nothing to remove — sqlpolygon is already cleaned up")
+        ok("nothing to remove — testsaregreen is already cleaned up")
         return
     say("Will be removed:")
     for title, names in (("containers", containers), ("volumes (ALL DB data, the queue's too)", volumes), ("networks", networks),

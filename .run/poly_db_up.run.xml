@@ -1,5 +1,5 @@
 <component name="ProjectRunConfigurationManager">
-  <configuration default="false" name="poly db up" type="ShConfigurationType" folderName="sqlpolygon">
+  <configuration default="false" name="poly db up" type="ShConfigurationType" folderName="testsaregreen">
     <option name="SCRIPT_TEXT" value="./poly db up" />
     <option name="INDEPENDENT_SCRIPT_PATH" value="true" />
     <option name="SCRIPT_PATH" value="" />

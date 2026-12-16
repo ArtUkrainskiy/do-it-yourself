@@ -1,4 +1,4 @@
-# sqlpolygon — infrastructure.
+# testsaregreen — infrastructure.
 #
 # One DB, one cache and one queue at a time (the `profiles` match the
 # service names). Use it through the runner rather than directly:
@@ -25,7 +25,7 @@
 # Wipe it with `./poly db reset` (drops and recreates the database) or
 # `./poly db down --wipe` (removes the volume).
 
-name: sqlpolygon
+name: sqlpolygon                     # the old name of the project: the volumes of the learners are called so
 
 x-limits: &limits
   cpus: "${POLY_DB_CPUS:-2}"

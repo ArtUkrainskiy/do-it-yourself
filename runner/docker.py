@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from . import config, shell
 from .errors import PolyError
 
-PROJECT = "sqlpolygon"               # the name of the compose project: containers, the network, labels
+PROJECT = "sqlpolygon"               # the compose project: containers, the network, labels. The old name: the volumes of the learners have it
 PYTHON_IMAGE = "python:3.12-slim"
 HURL_IMAGE = "ghcr.io/orange-opensource/hurl:7.1.0"
 K6_IMAGE = "grafana/k6:2.4.0"

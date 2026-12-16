@@ -1,5 +1,5 @@
 <component name="ProjectRunConfigurationManager">
-  <configuration default="false" name="poly check -v" type="ShConfigurationType" folderName="sqlpolygon">
+  <configuration default="false" name="poly check -v" type="ShConfigurationType" folderName="testsaregreen">
     <option name="SCRIPT_TEXT" value="./poly check -v" />
     <option name="INDEPENDENT_SCRIPT_PATH" value="true" />
     <option name="SCRIPT_PATH" value="" />

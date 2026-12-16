@@ -1,4 +1,4 @@
-poly — the sqlpolygon runner
+poly — the testsaregreen runner
 
 Getting started:
   poly start <lab> [postgres|mysql|mongo] [valkey] [redpanda]

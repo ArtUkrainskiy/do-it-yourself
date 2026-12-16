@@ -4,4 +4,7 @@ solutions/
 .idea/
 .poly/
 
+# drafts of the site
+site/variants/
+
 __pycache__/
