@@ -18,7 +18,7 @@ fail() { echo "smoke: $*" >&2; exit 1; }
 for engine in mongo mysql postgres; do
   echo "=== $engine"
   ./poly start social/01 "$engine"
-  ./poly db status | grep -q "engine: $engine (healthy)" || fail "$engine is not healthy"
+  ./poly db status | grep "engine: $engine (healthy)" >/dev/null || fail "$engine is not healthy"
 done
 
 for folder in tracks/incidents/[0-9]*/; do
@@ -50,6 +50,6 @@ for query in 'pg_stat_user_tables_n_live_tup{datname="incident_04"}' 'pg_stat_st
   done
   grep -q '"value"' "$output" || fail "Prometheus has no $query"
 done
-curl -sf http://localhost:16686/api/v3/services | grep -q smoke || fail "Jaeger has no trace"
+curl -sf http://localhost:16686/api/v3/services | grep smoke >/dev/null || fail "Jaeger has no trace"
 curl -sf http://localhost:13000/api/dashboards/uid/postgres >/dev/null || fail "Grafana has no dashboard"
 echo "=== smoke: all as expected"

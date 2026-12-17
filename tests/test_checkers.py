@@ -15,7 +15,7 @@ OLD, NEW = "2025-12-31T00:00:00.000Z", "2026-01-02T00:00:00.000Z"
 
 def data(touched):
     """60 posts of one author; post p<i> has 100 - i likes; the load may have taken 5 likes of p0 back."""
-    d = types.SimpleNamespace(touched=touched, lab=4, END=END, DAY=86400, name=["ann"], show=["Ann"], by_name={"ann": 0}, viewers=[],
+    d = types.SimpleNamespace(touched=touched, graph_changed=touched, likes_changed=touched, lab=4, END=END, DAY=86400, name=["ann"], show=["Ann"], by_name={"ann": 0}, viewers=[],
                               random_posts={"p0"}, liked_by=set(), rank=["aa", "ab", "ac", "ad", "ae"], tags=["aa"])
     d.P = {f"p{i}": (0, OLD, "text", [], [], None) for i in range(60)}
     d.windows = {1: collections.Counter({p: 100 - i for i, p in enumerate(d.P)})}
@@ -32,6 +32,13 @@ def post(d, pid):
             "edited_at": None, "like_count": d.likes_n[pid], "comment_count": 0, "liked_by_me": False}
 
 class Verify(unittest.TestCase):
+    def test_allowed_deletions_follow_the_load_scenarios(self):
+        self.assertEqual(verify.load_effects({}), (False, False))
+        self.assertEqual(verify.load_effects({"touched": "load"}), (True, True))  # legacy
+        for labs, expected in (([], (False, False)), ([2], (False, False)), ([4], (False, True)),
+                               ([2, 3], (True, False)), ([3, 4], (True, True))):
+            self.assertEqual(verify.load_effects({"touched": "tests", "load_labs": labs}), expected)
+
     def run_check(self, check, d, answer):
         """The wrong answers found by one group of checks; answer(path) -> body."""
         api = types.SimpleNamespace(n=0, dead=0, last="", get=lambda path, viewer=None: (200, answer(path)))

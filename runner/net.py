@@ -6,6 +6,7 @@ import logging
 import socket
 import urllib.error
 import urllib.request
+from datetime import datetime
 from typing import Optional
 
 from . import config, docker, shell
@@ -23,12 +24,26 @@ def port_busy(port: int) -> bool:
         return False
 
 
-def request(method: str, url: str, body: Optional[str] = None, timeout: float = 3) -> str:
+def timestamp(value: str) -> datetime:
+    if not isinstance(value, str):
+        raise ValueError("missing timestamp")
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        raise ValueError("missing time zone")
+    return parsed
+
+
+def request(method: str, url: str, body: Optional[str] = None, timeout: float = 3, *,
+            viewer: Optional[str] = None, status: Optional[int] = None) -> str:
     """The body of a 2xx answer; anything else is an OSError (urllib's errors are)."""
     data = body.encode() if body is not None else None
     message = urllib.request.Request(url, data, {"Content-Type": "application/json"}, method=method)
+    if viewer:
+        message.add_header("X-Viewer", viewer)
     try:
         with _open(message, timeout=timeout) as answer:
+            if status is not None and answer.status != status:
+                raise OSError(f"{method} {url}: expected HTTP {status}, got {answer.status}")
             return answer.read().decode(errors="replace")
     except http.client.HTTPException as e:       # it does not speak HTTP, or the answer is cut off
         raise OSError(f"not a valid HTTP answer: {type(e).__name__}: {e}") from e

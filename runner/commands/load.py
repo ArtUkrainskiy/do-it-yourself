@@ -89,6 +89,7 @@ def _what_is_imported(lab: Lab, scale: Optional[str], seed: Optional[str]) -> Im
 
 
 # ── poly load ──
+@state.exclusive_data()
 def load(name: str, plan: Plan, scale: Optional[str] = None, seed: Optional[str] = None, label: str = "") -> None:
     lab = labs.find(name)
     docker.require()
@@ -104,7 +105,7 @@ def load(name: str, plan: Plan, scale: Optional[str] = None, seed: Optional[str]
     about = _describe(lab, this, engine, plan, label)
     run = Run.create(lab)
     run.update_meta(**about, run=run.name, status="running")
-    state.mark_touched("load")       # after the description: it says which snapshot this run starts from
+    state.mark_touched("load", load_lab=lab.number)  # after recording which snapshot this run starts from
     with _ctrl_c_is_remembered() as interrupted:
         try:
             if plan.has_warmup:

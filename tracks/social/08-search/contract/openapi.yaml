@@ -21,8 +21,12 @@ info:
     → 200            applied
     → 409            the cluster already has version N or newer of this document (or had, before a delete):
                      nothing changed. This is not an error: a newer write won, or this write was already applied.
-    → 500, 503, slow the cluster is unwell: try again later (with the same or a newer version)
+    → 500, 503, slow the cluster is unwell: retry the same revision with the same version
     ```
+
+    The version identifies a revision of one post. Keep it on retries, including deletes. If the post changes again,
+    you may send the latest revision instead, with a higher version. The mock counts failed attempts separately for
+    each post ID, version and operation.
 
     **The document** of a post:
 

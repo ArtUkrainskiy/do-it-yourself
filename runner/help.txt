@@ -15,7 +15,7 @@ Status:
 
 Database (one engine at a time):
   poly db up [postgres|mysql|mongo]   start the engine (stops the others; default $POLY_DB)
-  poly db down [--wipe]               stop it (--wipe also deletes the data)
+  poly db down [--wipe]               stop only the running DB (--wipe deletes its entire volume)
   poly db status                      what is running and how to connect
   poly db url                         connection string for your app
   poly db shell                       psql / mysql / mongosh in the running engine

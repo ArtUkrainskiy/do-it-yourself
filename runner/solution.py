@@ -17,7 +17,9 @@ def repo() -> Optional[Path]:
         return None
     result = _git(folder, "rev-parse", "--show-toplevel", check=False)
     top = Path(result.out.strip())
-    return top if result.ok and top != config.ROOT else None
+    if result.ok and top.resolve() == folder.resolve() and top.resolve() != config.ROOT.resolve():
+        return top
+    return None
 
 
 def message(lab: Lab, passed: int) -> str:

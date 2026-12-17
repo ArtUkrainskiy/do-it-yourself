@@ -10,6 +10,7 @@ from ..labs import Lab
 from ..services import CACHE, DB, MOCK, QUEUE
 
 
+@state.exclusive_data()
 def start(words: Sequence[str]) -> None:
     """`words`: a lab and, in any order, the services to use instead of the default ones."""
     chosen = {services.ALL[word].kind: services.ALL[word] for word in words if word in services.ALL}
@@ -100,6 +101,7 @@ def _table(rows: list[tuple[str, str]], indent: int = 2, colon: str = ":") -> No
         say(f"{' ' * indent}{name + colon:<{width}}{text}".rstrip())
 
 
+@state.exclusive_data()
 def stop(wipe: bool) -> None:
     docker.require()
     incident.remove()

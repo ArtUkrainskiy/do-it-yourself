@@ -7,10 +7,13 @@ In the incident of a release the learner's code is the next version: copy 1 is t
 more, copy 2 is the learner's. See the last section."""
 from __future__ import annotations
 
+import json
 import shutil
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
+from uuid import UUID
 
 from . import config, docker, engines, k6, net, services, shell, state
 from .console import note, ok, say
@@ -282,7 +285,8 @@ def _load_during_release(lab: Lab, mode: str) -> shell.Result:
     _back_to_production(lab)
     tell = note if mode == "reproduce" else lambda _: None
     env = {"MODE": mode, "BASE_URL": docker.container_url(url(1)), "BASE2_URL": docker.container_url(url(2))}
-    command = k6.command("run", "--quiet", "--log-output=none", "/load/incident.js", mounts={"/load:ro": lab.path / "load"}, env=env,
+    command = k6.command("run", "--quiet", "--log-output=none", "--console-output=/dev/stdout", "--log-format=raw",
+                         "/load/incident.js", mounts={"/load:ro": lab.path / "load"}, env=env,
                          detached=True)
     try:
         shell.run(command)
@@ -293,14 +297,71 @@ def _load_during_release(lab: Lab, mode: str) -> shell.Result:
         tell(f"after {RELEASE_STARTS} s: your release starts next to the old version and migrates the database")
         _start(lab, 2, restarts=RELEASE_RESTARTS)
         code = int(shell.run(["docker", "wait", k6.CONTAINER], timeout=LOAD_LIMIT).out)
-        out = shell.run(["docker", "logs", k6.CONTAINER]).out
+        lines = shell.run(["docker", "logs", k6.CONTAINER]).out.splitlines(keepends=True)
+        writes = [line for line in lines if line.startswith("activity ")]
+        out = "".join(line for line in lines if not line.startswith("activity "))
         problems = _report_problem() + ("" if _wait(2, RELEASE_WITHIN) else _release_is_down())
+        if not problems and not code:
+            problems = _check_activity(writes)
     finally:
         k6.remove()
         shell.run(["docker", "rm", "-f", ANALYST], check=False)
     if mode == "check" and problems:
         code = code or 1
     return shell.Result(command, code, out, problems)
+
+
+def _check_activity(writes: list[str]) -> str:
+    """After both versions are up, allow one convergence window for the writes acknowledged during the release."""
+    expected: dict[str, datetime] = {}
+    commented, published, pairs = set(), set(), set()
+    try:
+        for line in writes:
+            _, kind, post, stamp = line.split()
+            UUID(post)
+            at = net.timestamp(stamp)
+            expected[post] = max(expected.get(post, at), at)
+            if kind == "publish":
+                published.add(post)
+            elif kind in ("comment", "pair"):
+                commented.add(post)
+                if kind == "pair":
+                    pairs.add(post)
+            else:
+                raise ValueError("unknown write")
+    except ValueError as exc:
+        return f"invalid write during the release: {exc}\n"
+    if not pairs.intersection(published):
+        return "no post and subsequent comment through 2.3 could be verified during the release\n"
+    deadline = time.monotonic() + 5
+
+    def read(target: str):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        return json.loads(net.request("GET", target, timeout=min(remaining, 1)))
+
+    while expected:
+        for post, want in list(expected.items()):
+            target = f"{url(2)}/posts/{post}"
+            try:
+                actual = read(target)
+                if net.timestamp(actual["last_activity_at"]) != want:
+                    continue
+                if post in commented:
+                    comments = read(target + "/comments")["items"]
+                    if net.timestamp(comments[-1]["created_at"]) != want:
+                        continue
+            except (OSError, ValueError, TypeError, KeyError, IndexError):
+                continue
+            del expected[post]
+        if expected and time.monotonic() >= deadline:
+            post = next(iter(expected))
+            return (f"2.4: {len(expected)} posts have missing comments or wrong last_activity_at, "
+                    f"e.g. /posts/{post} expected {expected[post].isoformat()}\n")
+        if expected:
+            time.sleep(0.2)
+    return ""
 
 
 def _report(lab: Lab) -> list[str]:

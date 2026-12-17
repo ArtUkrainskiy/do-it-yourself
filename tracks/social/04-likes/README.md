@@ -36,8 +36,8 @@ keep building the same service, on the same DB.
 ## Things the contract is strict about
 
 - Likes are idempotent both ways: a repeated like is 200 and changes nothing, a repeated unlike is 200.
-- Counters are the same for every viewer and always match the lists: deleted users do not count, and count
-  again when restored.
+- Counters are the same for every viewer. Deleted users do not count and count again when restored.
+  Blocks can hide entries from a particular viewer's list without changing the total.
 - A response to a write already shows the new counters, including writes by other people that finished
   before it.
 - A comment is **gone** if it was deleted or its author is deleted. A gone top-level comment stays as a

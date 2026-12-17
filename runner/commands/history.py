@@ -14,6 +14,7 @@ DEFAULT_SCALE, DEFAULT_SEED = "s", "1"
 
 
 # ── poly data ──
+@state.exclusive_data()
 def data(name: str, scale: str, seed: str, force: bool = False) -> None:
     docker.require()
     generate(Dataset(labs.find(name).theme, scale, seed), force)
@@ -56,6 +57,7 @@ def _version_of(generator: Path) -> int:
 
 
 # ── poly import ──
+@state.exclusive_data()
 def import_(name: str, scale: str, seed: str, jobs: int) -> None:
     """The reference data, then the history in batches. It can be interrupted: the next run goes on from there."""
     if not 1 <= jobs <= 16:
@@ -86,6 +88,7 @@ def import_(name: str, scale: str, seed: str, jobs: int) -> None:
 
 
 # ── poly verify ──
+@state.exclusive_data()
 def verify() -> None:
     """The answers of the service against the imported dataset, at full volume (tools/data/verify.py). Read only."""
     docker.require()

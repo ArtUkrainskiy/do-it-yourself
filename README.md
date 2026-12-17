@@ -77,6 +77,7 @@ git clone git@github.com:<you>/my-testsaregreen-solutions.git solutions   # or: 
 
 The commits after green steps go there. One repo for everything is fine — say, a folder per theme and DB
 (`solutions/social-postgres/`). Another place: set `POLY_SOLUTION_DIR` in `.env`.
+Automatic commits require that directory itself to be the root of your Git repository.
 
 ### JetBrains
 
@@ -104,6 +105,10 @@ The plan and the open questions are in [BACKLOG.md](BACKLOG.md) (the author's wo
 
 ## Commands
 
+Commands that change the running database or depend on a consistent dataset take a lock in `.poly/`.
+While an import runs, a second import, a reset or a check in this workspace will stop with a message.
+Press `r` in `./poly watch` to retry after the import finishes.
+
 ```
 ./poly start <lab> [db]
                              start what the lab needs and show the task
@@ -113,6 +118,7 @@ The plan and the open questions are in [BACKLOG.md](BACKLOG.md) (the author's wo
 ./poly doctor                check the environment
 ./poly uninstall             remove everything: containers, DB data, images (with confirmation)
 ./poly db up|down|status|url|shell|reset|logs
+./poly db down --wipe        delete only the running DB's volume (including incident databases on PostgreSQL)
 ./poly cache|queue up|down|url|shell|reset
 ./poly mock up|down|url|logs|mode|reset   mocks of external systems (push gateway, search cluster)
 ./poly monitor up|down|status   optional: Prometheus, Grafana, dashboards; --telemetry: traces and logs of your service
@@ -149,6 +155,7 @@ tracks/<theme>/<lab>/
   README.md              the task
   lab.yaml               steps: which tests and which reference data each one needs;
                          `requires:` what to start besides the DB; [files] in brackets run in parallel
+                         @fanout checks all 60 feeds on one deadline; @scheduled:file checks the timestamps in Hurl's report
   contract/openapi.yaml  the contract
   fixtures/              raw reference data + seed.json (which requests load it)
   tests/stageN/*.hurl    contract tests (black box over HTTP)
@@ -188,6 +195,8 @@ On Linux, test containers use `--network host`. On macOS/Windows they reach the 
 ```
 
 It shows the list and asks for confirmation (`--yes` skips it). It only touches what belongs to the polygon.
+Volumes must appear in the Compose configuration and carry the project's Compose label. An unlabelled volume
+from an older restore is kept. Back it up before moving its data to a Compose-managed volume.
 An image that another project's container uses is skipped. Delete the repo folder by hand.
 
 ## License

@@ -91,6 +91,14 @@ class Steps(RunnerCase):
         self.assertEqual(modes, [("push", "{}")])
 
 
+    def test_test_heals_the_mock_of_the_lab_after_failure(self):
+        self.shell.up.update({"push", "search"})
+        self.shell.on(HURL, out=RED, code=4)
+        modes = []
+        self.replace(infra, "mock_mode", lambda service, mode: modes.append((service.name, mode)))
+        self.assertEqual(check.test("social/08"), 1)
+        self.assertEqual(modes, [("search", "{}")])
+
     def test_a_gateway_that_is_gone_does_not_hide_the_red_step(self):
         self.shell.up.add("push")
         self.shell.on(HURL, out=RED, code=4)
@@ -141,6 +149,21 @@ class Commits(RunnerCase):
             os.environ[name] = "test@example.com"
             self.addCleanup(lambda n=name, b=before: os.environ.pop(n) if b is None else os.environ.update({n: b}))
         subprocess.run(["git", "init", "-q", str(self.solutions)], check=True)
+
+    def test_a_subfolder_cannot_commit_the_parent_repository(self):
+        from dataclasses import replace
+        from runner import config
+        nested = self.solutions / "nested"
+        nested.mkdir()
+        self.replace(config, "settings", replace(config.settings, solutions=nested))
+        (self.solutions / "unrelated.txt").write_text("staged")
+        (nested / "app.py").touch()
+        git = ["git", "-C", str(self.solutions)]
+        subprocess.run([*git, "add", "unrelated.txt"], check=True)
+        self.assertIsNone(solution.repo())
+        check._offer_commit(LIKES, 1, check.YES)
+        self.assertEqual(subprocess.check_output([*git, "diff", "--cached", "--name-only"]), b"unrelated.txt\n")
+        self.assertEqual(solution.committed_step(self.solutions, LIKES), 0)
 
     def test_steps(self):
         folder = solution.repo()
@@ -279,6 +302,8 @@ class Incident(RunnerCase):
 
 class Release(RunnerCase):
     """An incident with two versions: production and the learner's release."""
+    WRITES = ("activity publish aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa 2026-01-02T03:04:05Z\n"
+              "activity pair aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa 2026-01-02T03:04:06Z\n")
 
     def setUp(self):
         super().setUp()
@@ -289,14 +314,67 @@ class Release(RunnerCase):
         self.shell.on("image inspect", out="sha\n")
         self.shell.on("config --images", out="postgres:17.6\n")
         self.shell.on("docker wait", out="0\n")
-        self.shell.on("docker logs poly-k6", out="720 requests, 0 failed\n")
+        self.shell.on("docker logs poly-k6", out=self.WRITES + "720 requests, 0 failed\n")
+        self.replace(net, "request", self.answer)
         self.shell.on("SELECT datname", out="incident_04\nincident_04_before\n")
         incident.copy_code(self.lab)
+
+    @staticmethod
+    def answer(method, url, **_):
+        if url.endswith("/comments"):
+            return '{"items":[{"created_at":"2026-01-02T03:04:06Z"}]}'
+        return '{"last_activity_at":"2026-01-02T03:04:06+00:00"}'
+
+    def test_rollout_needs_evidence_even_when_k6_exits_successfully(self):
+        self.shell.on("docker logs poly-k6", out="720 requests, 0 failed\n")
+        result = incident.load(self.lab, "check")
+        self.assertFalse(result.ok)
+        self.assertIn("no post and subsequent comment", result.err)
+
+    def test_activity_is_checked_after_the_release_is_ready_and_can_converge(self):
+        order = []
+
+        def wait(copy, *args):
+            order.append(copy)
+            return True
+
+        def answer(method, url, **options):
+            self.assertIn(2, order)
+            if "retry" not in order:
+                order.append("retry")
+                return '{"last_activity_at":null}'
+            return self.answer(method, url, **options)
+
+        self.replace(incident, "_wait", wait)
+        self.replace(net, "request", answer)
+        result = incident.load(self.lab, "check")
+        self.assertTrue(result.ok)
+        self.assertIn("retry", order)
+        self.assertEqual(result.out, "720 requests, 0 failed\n")
+
+    def test_a_missing_comment_cannot_pass_even_with_the_right_timestamp(self):
+        self.replace(net, "request", lambda method, url, **kw: '{"items":[]}' if url.endswith("/comments") else self.answer(method, url))
+        clock = iter([0, 0, 0, 6])
+        self.replace(incident.time, "monotonic", lambda: next(clock))
+        self.assertIn("missing comments", incident._check_activity(self.WRITES.splitlines()))
 
     def test_only_production_is_started(self):
         incident.deploy(self.lab)
         self.assertTrue(self.shell.ran("--name testsaregreen-app-1"))
         self.assertFalse(self.shell.ran("--name testsaregreen-app-2"))
+
+    def test_test_rebuilds_before_touching_the_database(self):
+        self.shell.on(HURL, out=GREEN)
+        self.assertEqual(check.test(self.lab.id), 0)
+        build = f"docker build -t {incident.IMAGE} {incident.code(self.lab)}"
+        self.assertLess(self.shell.position(build), self.shell.position("DROP DATABASE"))
+
+    def test_test_build_failure_cannot_run_a_stale_release(self):
+        self.shell.on(f"docker build -t {incident.IMAGE} ", code=1)
+        with self.assertRaises(PolyError):
+            check.test(self.lab.id)
+        self.assertFalse(self.shell.ran("DROP DATABASE"))
+        self.assertFalse(self.shell.ran(HURL))
 
     def test_app_restart_builds_the_edited_release_before_rollout(self):
         state.remember("lab", self.lab.id)
@@ -357,6 +435,52 @@ class Release(RunnerCase):
 
 
 class Services(RunnerCase):
+    def test_down_keeps_unrelated_services_and_data(self):
+        for wipe in (False, True):
+            self.shell.up = {"postgres", "redpanda", "grafana"}
+            self.shell.on("docker volume ls", out="testsaregreen-pg-data\n")
+            pg, mysql = self.imported(), self.imported("mysql")
+            infra.db_down(wipe)
+            self.assertEqual(self.shell.up, {"redpanda", "grafana"})
+            self.assertTrue(self.shell.ran("docker compose --project-name testsaregreen"))
+            self.assertFalse(self.shell.ran("--remove-orphans"))
+            self.assertEqual(self.shell.ran("docker volume rm testsaregreen-pg-data"), wipe)
+            self.assertEqual(pg.file.exists(), not wipe)
+            self.assertTrue(mysql.file.exists())
+
+    def test_wipe_requires_one_running_engine_and_a_project_volume(self):
+        self.shell.on("docker volume ls", out="")
+        for up in (set(), {"postgres", "mysql"}, {"postgres"}):
+            self.shell.up = up
+            with self.subTest(up), self.assertRaises(PolyError):
+                infra.db_down(True)
+            self.assertFalse(self.shell.ran("rm "))
+
+    def test_failed_wipe_keeps_import(self):
+        self.shell.up = {"postgres"}
+        self.shell.on("docker volume ls", out="testsaregreen-pg-data\n")
+        self.shell.on("docker volume rm", code=1)
+        this = self.imported()
+        with self.assertRaises(PolyError):
+            infra.db_down(True)
+        self.assertTrue(this.file.exists())
+
+    def test_failed_reset_blocks_resume_until_a_successful_reset(self):
+        self.shell.up = {"postgres"}
+        pg = services.ALL["postgres"]
+        for failure in ("DROP DATABASE", "CREATE DATABASE", "00-init.sql"):
+            self.imported()
+            state.mark_restored(pg, "before")
+            self.shell.on(failure, code=1)
+            with self.subTest(failure), self.assertRaises(PolyError):
+                infra.db_reset()
+            self.assertIsNone(state.restored_snapshot(pg))
+            with self.assertRaisesRegex(PolyError, "reset.*did not finish"):
+                state.imported(pg)
+            self.shell.on(failure)
+            infra.db_reset()
+            self.assertIsNone(state.imported(pg))
+
     def test_one_db_at_a_time(self):
         self.shell.up = {"mysql", "push"}
         infra.up(services.DB, "postgres")

@@ -44,13 +44,16 @@ HTTP 200
 jsonpath "$.like_count" == 1
 jsonpath "$.liked_by_me" == true
 
+# Each client waits for its POST before sending DELETE, so the final operation must be a DELETE.
 GET {{host}}/posts/{{p3}}/likes
 HTTP 200
-[Captures]
-n: jsonpath "$.items" count
+[Asserts]
+jsonpath "$.items" count == 0
 
 GET {{host}}/posts/{{p3}}
+X-Viewer: rc{{run}}_tog
 HTTP 200
 [Asserts]
-jsonpath "$.like_count" == {{n}}
+jsonpath "$.like_count" == 0
+jsonpath "$.liked_by_me" == false
 

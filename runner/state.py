@@ -45,6 +45,18 @@ def current_lab(text: Optional[str] = None) -> labs.Lab:
 
 
 @contextmanager
+def exclusive_data() -> Iterator[None]:
+    """One running DB per workspace. Keep its identity, data and import progress together across processes."""
+    config.POLY_DIR.mkdir(parents=True, exist_ok=True)
+    with open(config.POLY_DIR / "data.lock", "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise PolyError("another poly command is using the data in this workspace. Try again when it finishes") from None
+        yield
+
+
+@contextmanager
 def _one_at_a_time() -> Iterator[None]:
     """`poly watch` in one terminal and `poly hint` in another: a change of one must not get lost."""
     config.POLY_DIR.mkdir(parents=True, exist_ok=True)
@@ -130,6 +142,8 @@ def volume_stamp(service: Service) -> str:
 
 def imported(service: Service) -> Optional[Import]:
     """What is imported into this DB. The states of a volume that is gone are removed on the way."""
+    if reset_mark(service.name).exists():
+        raise PolyError(f"the reset of {service.name} did not finish: ./poly db reset")
     found, stamp = [], volume_stamp(service)
     for file in sorted((config.POLY_DIR / "import").glob(f"*-{service.name}.json")):
         candidate = Import.from_file(file)
@@ -143,12 +157,17 @@ def imported(service: Service) -> Optional[Import]:
     return found[0] if found else None
 
 
+def reset_mark(name: str) -> Path:
+    return config.POLY_DIR / f"reset-incomplete-{name}"
+
+
 def forget_import(names: Iterable[str]) -> None:
     """The data of these services is gone or replaced."""
     for name in names:
         for file in (config.POLY_DIR / "import").glob(f"*-{name}.json"):
             file.unlink()
         restored_mark(name).unlink(missing_ok=True)
+        reset_mark(name).unlink(missing_ok=True)
 
 
 def restored_mark(name: str) -> Path:
@@ -169,7 +188,7 @@ def restored_snapshot(service: Service) -> Optional[str]:
     return snapshot if stamp in ([], [volume_stamp(service)]) else None      # [volume_stamp]: not a volume that is gone
 
 
-def mark_touched(by: str) -> None:
+def mark_touched(by: str, *, load_lab: Optional[int] = None) -> None:
     """Something is about to write to the DB (the load, the tests). `poly verify` then allows for what it adds, and
     `poly report --compare` knows that the next run does not start from the snapshot any more."""
     service = services.running(services.DB)
@@ -177,5 +196,13 @@ def mark_touched(by: str) -> None:
         return
     restored_mark(service.name).unlink(missing_ok=True)
     found = imported(service)
-    if found and "touched" not in found.read():
-        found.update(touched=by)
+    if not found:
+        return
+    about = found.read()
+    if "touched" in about and "load_labs" not in about:
+        return  # old import, unknown history: do not claim only the latest load ran
+    loads = set(about.get("load_labs", []))
+    if load_lab is not None:
+        loads.add(load_lab)
+    if "touched" not in about or loads != set(about.get("load_labs", [])):
+        found.update(touched=about.get("touched", by), load_labs=sorted(loads))

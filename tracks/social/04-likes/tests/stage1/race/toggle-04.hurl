@@ -1,4 +1,4 @@
-# like and unlike by one user, interleaved: whatever wins, the counter must match the list
+# like and unlike by one user, interleaved: each POST finishes before its DELETE
 GET {{host}}/users/rc{{run}}_author/posts
 HTTP 200
 [Captures]
@@ -10,11 +10,10 @@ POST {{host}}/posts/{{p3}}/likes
 X-Viewer: rc{{run}}_tog
 HTTP *
 [Asserts]
-status < 300
+status >= 200
+status <= 201
 
 DELETE {{host}}/posts/{{p3}}/likes
 X-Viewer: rc{{run}}_tog
-HTTP *
-[Asserts]
-status < 300
+HTTP 200
 

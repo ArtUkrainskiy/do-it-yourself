@@ -1,33 +1,13 @@
-# Scheduled stories: published at {{in_10s}} (10 s after this step started). Invisible until then, and the push to
-# close friends comes at that moment, not before. Keep this file fast at the start.
-
-POST {{host}}/users
-{ "username": "sc{{run}}_a", "email": "sc{{run}}_a@example.com", "password": "12345678", "display_name": "A" }
-HTTP 201
-
-POST {{host}}/users
-{ "username": "sc{{run}}_b", "email": "sc{{run}}_b@example.com", "password": "12345678", "display_name": "B" }
-HTTP 201
+# @scheduled checks the retry timestamps and the actual delivery time against the same published_at.
+GET {{host}}/users/sc{{run}}_b
+HTTP 200
 [Captures]
 b_id: jsonpath "$.id"
 
-POST {{host}}/users
-{ "username": "sc{{run}}_c", "email": "sc{{run}}_c@example.com", "password": "12345678", "display_name": "C" }
-HTTP 201
+GET {{host}}/users/sc{{run}}_c
+HTTP 200
 [Captures]
 c_id: jsonpath "$.id"
-
-PUT {{host}}/users/sc{{run}}_a/close-friends/sc{{run}}_b
-X-Viewer: sc{{run}}_a
-[Options]
-delay: 3
-HTTP 204
-
-PUT {{host}}/users/sc{{run}}_a/close-friends/sc{{run}}_c
-X-Viewer: sc{{run}}_a
-[Options]
-delay: 3
-HTTP 204
 
 POST {{host}}/users/sc{{run}}_a/stories
 { "media": {"kind": "photo", "url": "https://cdn.example.com/s.jpg", "width": 1080, "height": 1920}, "audience": "close_friends", "published_at": "{{in_10s}}" }
@@ -61,7 +41,7 @@ X-Viewer: sc{{run}}_a
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 2
-jsonpath "$.items[*].id" includes "{{cf}}"
+jsonpath "$.items[*].id" contains "{{cf}}"
 
 GET {{host}}/users/sc{{run}}_a/stories/scheduled
 X-Viewer: sc{{run}}_b
@@ -101,17 +81,20 @@ HTTP 200
 [Asserts]
 jsonpath "$.delivered" count == 0
 
-# the moment comes (at most 15 s): both are visible to b, and b gets one push
+# The runner checks each attempt, including an early appearance of just one story.
 GET {{host}}/users/sc{{run}}_a/stories
 X-Viewer: sc{{run}}_b
 [Options]
-retry: 60
-retry-interval: 250
+retry: 125
+retry-interval: 100
 HTTP 200
+[Captures]
+scheduled_at: variable "in_10s"
+visible_stories: jsonpath "$.items" count
 [Asserts]
 jsonpath "$.items" count == 2
-jsonpath "$.items[*].id" includes "{{cf}}"
-jsonpath "$.items[*].id" includes "{{ev}}"
+jsonpath "$.items[*].id" contains "{{cf}}"
+jsonpath "$.items[*].id" contains "{{ev}}"
 
 GET {{push}}/_mock/pushes
 [Options]
@@ -120,10 +103,12 @@ retry-interval: 200
 [Query]
 user_id: {{b_id}}
 HTTP 200
+[Captures]
+delivered_at: jsonpath "$.delivered[0].at"
 [Asserts]
 jsonpath "$.delivered" count == 1
-jsonpath "$.delivered[*].text" includes "sc{{run}}_a shared a story with close friends"
-jsonpath "$.delivered[*].type" not includes "like"
+jsonpath "$.delivered[*].text" contains "sc{{run}}_a shared a story with close friends"
+jsonpath "$.delivered[0].type" == "story"
 
 GET {{push}}/_mock/pushes
 [Options]

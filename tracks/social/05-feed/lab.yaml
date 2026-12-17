@@ -26,4 +26,4 @@ steps:
   - id: fanout
     title: Many followers, many follows
     goal: An author with 60 followers reaches every feed; a reader of 60 authors gets them merged in order.
-    tests: 15-fanout
+    tests: 15-fanout @fanout

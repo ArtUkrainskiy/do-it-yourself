@@ -4,6 +4,7 @@ A snapshot is a folder .poly/snapshots/<name>/: an archive per service, the stat
 the fingerprint of the dataset) and `meta`, written last."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -17,6 +18,14 @@ from ..console import note, ok, say, warn
 from ..errors import PolyError
 from ..services import CACHE, DB, QUEUE, Service
 from . import infra
+
+
+def _sha256(file: Path) -> str:
+    digest = hashlib.sha256()
+    with file.open("rb") as stream:
+        while chunk := stream.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 @dataclass(frozen=True)
@@ -60,10 +69,16 @@ class Snapshot:
     def check(self) -> None:
         """Everything that can be wrong with the files, before the data they replace is touched."""
         self._check_import()
+        meta = self.meta
+        if meta.get("format") != "2" and ("format" in meta or any(key.startswith("sha256.") for key in meta)):
+            raise self._damaged("unknown snapshot format")
         for service in self.services:
-            if not self.archive(service).exists():
-                raise self._damaged(f"there is no {self.archive(service).name}")
-            volumes.check(self.archive(service))
+            archive = self.archive(service)
+            if not archive.is_file():
+                raise self._damaged(f"there is no {archive.name}")
+            if "format" in meta and meta.get(f"sha256.{service.name}") != _sha256(archive):
+                raise self._damaged(f"wrong SHA-256 for {archive.name}")
+            volumes.check(archive)
 
     def _check_import(self) -> None:
         """The state of the import belongs to the data: the one that meta names, of the DB in the archive."""
@@ -101,6 +116,7 @@ def list_all() -> None:
         say(f"{snapshot.name:<40} {snapshot.size:>8}  {saved}")
 
 
+@state.exclusive_data()
 def remove(name: str) -> None:
     snapshot = _named(name)
     if not snapshot.folder.is_dir():
@@ -126,6 +142,7 @@ def _named(name: Optional[str]) -> Snapshot:
 
 
 # ── save ──
+@state.exclusive_data()
 def save(name: Optional[str]) -> None:
     docker.require()
     snapshot = _named(name)
@@ -151,7 +168,8 @@ def save(name: Optional[str]) -> None:
                 note(f"copying {service.volume}")
                 volumes.save(str(service.volume), snapshot.archive(service))
             saved = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            snapshot.meta_file.write_text(f"saved={saved}\nservices={_names(copied)}\nimport={this.file.name}\n")
+            hashes = "".join(f"sha256.{s.name}={_sha256(snapshot.archive(s))}\n" for s in copied)
+            state.write_whole(snapshot.meta_file, f"format=2\nsaved={saved}\nservices={_names(copied)}\nimport={this.file.name}\n{hashes}")
         finally:
             _start_again(copied)
     except BaseException:            # Ctrl+C too
@@ -202,6 +220,7 @@ def _names(of: list[Service]) -> str:
 
 
 # ── restore ──
+@state.exclusive_data()
 def restore(name: Optional[str]) -> None:
     docker.require()
     snapshot = _named(name)
@@ -209,6 +228,8 @@ def restore(name: Optional[str]) -> None:
         raise PolyError(f"no snapshot {snapshot.name}. See: ./poly snapshot list")
     snapshot.check()
     _pull_images(snapshot.services)
+    for service in snapshot.services:
+        volumes.prepare_target(str(service.volume))
     has_postgres = services.ALL["postgres"] in snapshot.services
     incidents = _incident_databases() if has_postgres else []
     note(f"replacing the data of {_names(snapshot.services)} with snapshot {snapshot.name}")
@@ -258,7 +279,7 @@ def _unpack(snapshot: Snapshot) -> None:
             services.stop(service)
         for service in snapshot.services:
             note(f"unpacking {service.name}")
-            volumes.unpack(str(service.volume), snapshot.archive(service))
+            volumes.unpack(str(service.volume), snapshot.archive(service), service.name)
     except BaseException:
         note("stopped: putting everything back, nothing was changed")
         try:

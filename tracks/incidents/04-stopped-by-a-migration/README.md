@@ -50,7 +50,7 @@ You may change everything in 2.4 except the API, the way it migrates included: s
 
 ## What is checked
 
-Every step starts with the database from before the release.
+Steps 1 and 2 each start with a fresh copy of the database from before the release. Step 3 continues on the database from step 2.
 
 | # | Step | What |
 |---|---|---|
@@ -59,7 +59,8 @@ Every step starts with the database from before the release.
 | 3 | versions | posts and comments through 2.3 while 2.4 runs: 2.4 knows them |
 
 2.4 may take its time: it has to answer two minutes after the load at the latest. If its process ends with an error it is started again, up to 10 times, as an
-orchestrator does it.
+orchestrator does it. Once 2.4 answers, the runner gives it five seconds to show the last activity of the posts published or
+commented on during the load. This includes posts that a client publishes and then comments on through 2.3.
 
 ## Useful commands
 

@@ -1,6 +1,7 @@
 """poly doctor | setup | uninstall"""
 from __future__ import annotations
 
+import json
 import re
 import sys
 from typing import Sequence
@@ -68,12 +69,15 @@ def setup(names: Sequence[str]) -> None:
 
 
 # ── uninstall ──
+@state.exclusive_data()
 def uninstall(keep_images: bool, yes: bool) -> None:
     """Removes everything that belongs to the polygon in Docker, after showing the list."""
     docker.require()
     ours = f"label=com.docker.compose.project={docker.PROJECT}"
     containers = docker.lines("ps", "-a", "--filter", ours, "--format", "{{.Names}}")
-    volumes = docker.lines("volume", "ls", "-q", "--filter", f"name=^{docker.PROJECT}-")
+    project = json.loads(shell.run(docker.compose(["*"], "config", "--format", "json")).out)
+    declared = {volume["name"] for volume in project["volumes"].values() if not volume.get("external")}
+    volumes = [name for name in docker.project_volumes() if name in declared]
     networks = docker.lines("network", "ls", "--filter", ours, "--format", "{{.Name}}")
     images = [] if keep_images else _removable_images()
     if not (containers or volumes or networks or images):
@@ -95,10 +99,14 @@ def uninstall(keep_images: bool, yes: bool) -> None:
         if not confirm("\nRemove?", default=False):
             say("cancelled")
             return
-    done = [_remove("containers", ["docker", "rm", "-f"], containers), _remove("volumes", ["docker", "volume", "rm"], volumes),
-            _remove("networks", ["docker", "network", "rm"], networks), _remove("images", ["docker", "rmi"], images)]
-    if volumes:
-        state.forget_import(services.ALL)
+    done = [_remove("containers", ["docker", "rm", "-f"], containers)]
+    for volume in volumes:
+        removed = _remove(volume, ["docker", "volume", "rm"], [volume])
+        done.append(removed)
+        if removed:
+            state.forget_import(service.name for service in services.ALL.values() if service.volume == volume)
+    done.append(_remove("networks", ["docker", "network", "rm"], networks))
+    done.append(_remove("images", ["docker", "rmi"], images))
     if not all(done):
         raise PolyError("not everything was removed (see above)")
     ok("done. To start again: ./poly setup")

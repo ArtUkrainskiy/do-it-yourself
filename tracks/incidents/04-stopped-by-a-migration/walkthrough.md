@@ -50,7 +50,13 @@ Three things can be stopped.
 | The session of the migration | ✔ the queue is empty at once, a read takes 3 ms again |
 
 ```sql
-SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query ILIKE '%ALTER TABLE%' AND pid <> pg_backend_pid();
+-- In psql connected to incident_04, inspect the waiting statements and identify the migration.
+SELECT pid, query_start, query FROM pg_stat_activity
+WHERE datname = 'incident_04' AND wait_event_type = 'Lock' AND pid <> pg_backend_pid();
+\prompt 'Verified migration PID: ' migration_pid
+SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+WHERE datname = 'incident_04' AND pid = :'migration_pid'::int AND pid <> pg_backend_pid()
+  AND wait_event_type = 'Lock' AND query ILIKE '%ALTER TABLE%';
 ```
 
 First the container, then its session: an orchestrator starts the container again, and the next `ALTER` takes its place in the queue.
@@ -62,7 +68,6 @@ First the container, then its session: an orchestrator starts the container agai
 ```sql
 -- 003_last_activity.sql
 ALTER TABLE posts ADD COLUMN last_activity_at timestamptz;           -- the old rows stay NULL: that is how we find them
-ALTER TABLE posts ALTER COLUMN last_activity_at SET DEFAULT now();   -- for the posts that 2.3 still writes
 
 -- 004_comments_of_2_3.sql
 CREATE FUNCTION post_is_active() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -73,6 +78,7 @@ END $$;
 CREATE TRIGGER post_is_active AFTER INSERT ON comments FOR EACH ROW EXECUTE FUNCTION post_is_active();
 
 -- 005_history.sql, not in a transaction: one for every 2,000 posts
+ALTER TABLE posts ALTER COLUMN last_activity_at SET DEFAULT now();   -- run separately, after the trigger commits
 DO $$
 DECLARE
     last uuid := '00000000-0000-0000-0000-000000000000';
@@ -92,6 +98,10 @@ END $$;
 DROP INDEX CONCURRENTLY IF EXISTS posts_by_activity;                 -- an interrupted CONCURRENTLY leaves an INVALID index behind
 CREATE INDEX CONCURRENTLY posts_by_activity ON posts (last_activity_at DESC, id DESC);
 ```
+
+Between 003 and 004, version 2.3 can create a post and immediately comment on it. The column must stay NULL for that post so
+the backfill sees it. Set the default only after the trigger is live. In 005 run the ALTER and the DO block as separate
+commands on an autocommit connection so that each batch can commit.
 
 And `migrate()`: each file in its own transaction (or in none), recorded as done at once, under a short `lock_timeout`, again and again:
 

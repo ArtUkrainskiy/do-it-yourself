@@ -10,6 +10,7 @@ from ..services import CACHE, DB, MOCK, Service
 
 
 # ── any of db, cache, queue ──
+@state.exclusive_data()
 def up(kind: str, name: Optional[str]) -> None:
     docker.require()
     service = services.ALL[name] if name else services.default(kind)
@@ -41,12 +42,36 @@ def db_shell() -> int:
     return shell.attached(engines.running().shell_command())
 
 
+@state.exclusive_data()
+def db_down(wipe: bool) -> None:
+    docker.require()
+    up = docker.running_services()
+    active = [service for service in services.of_kind(DB) if service.name in up]
+    if not active and not wipe:
+        ok("no DB is running")
+        return
+    if len(active) != 1:
+        raise PolyError("expected exactly one running DB: ./poly status")
+    engine = active[0]
+    if wipe and engine.volume not in docker.project_volumes():
+        raise PolyError(f"cannot confirm that {engine.volume} belongs to {docker.PROJECT}")
+    services.remove(engine)
+    if wipe:
+        shell.run(["docker", "volume", "rm", str(engine.volume)], what=f"cannot delete the data of {engine.name}")
+        state.forget_import([engine.name])
+    ok(f"{engine.name} stopped, data {'deleted' if wipe else 'kept'}")
+
+
+@state.exclusive_data()
 def db_reset() -> None:
     docker.require()
     engine = engines.running()
     note(f"dropping and recreating database polygon in {engine.name}")
+    # DROP may succeed even if CREATE or initialization fails in the same command.
+    state.reset_mark(engine.name).touch()
+    state.restored_mark(engine.name).unlink(missing_ok=True)
     engine.reset()
-    state.forget_import([engine.name])          # the imported history is gone with the data
+    state.forget_import([engine.name])
     ok("database polygon is empty")
 
 
@@ -56,6 +81,7 @@ def db_logs(follow: bool) -> int:
 
 
 # ── cache and queue ──
+@state.exclusive_data()
 def down(kind: str) -> None:
     docker.require()
     service = services.running(kind)
@@ -75,6 +101,7 @@ def broker_shell(kind: str) -> int:
     return shell.attached(docker.exec_in(service.name, "bash", interactive=True))
 
 
+@state.exclusive_data()
 def broker_reset(kind: str) -> None:
     docker.require()
     service = services.need(kind)

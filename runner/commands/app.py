@@ -3,12 +3,13 @@ from __future__ import annotations
 
 from typing import Optional
 
-from .. import config, docker, engines, incident, services, shell
+from .. import config, docker, engines, incident, services, shell, state
 from ..console import note, ok, say
 from ..errors import PolyError
 from . import infra
 
 
+@state.exclusive_data()
 def reproduce(name: Optional[str]) -> None:
     """People use the app while something goes wrong."""
     lab = incident.require(name)
@@ -26,6 +27,7 @@ def reproduce(name: Optional[str]) -> None:
         raise PolyError(f"the load did not finish (exit {result.code})")
 
 
+@state.exclusive_data()
 def restart() -> None:
     lab = incident.require()
     docker.require()
@@ -41,6 +43,7 @@ def restart() -> None:
     incident.deploy(lab, force=True)
 
 
+@state.exclusive_data()
 def reset() -> None:
     lab = incident.require()
     docker.require()
@@ -50,6 +53,7 @@ def reset() -> None:
     incident.deploy(lab)
 
 
+@state.exclusive_data()
 def down() -> None:
     incident.require()
     docker.require()

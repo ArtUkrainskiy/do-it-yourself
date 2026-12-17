@@ -131,7 +131,7 @@ HTTP 200
 [Asserts]
 jsonpath "$.delivered" count == 1
 jsonpath "$.delivered[*].text" includes "cf{{run}}_a shared a story with close friends"
-jsonpath "$.delivered[*].type" not includes "like"
+jsonpath "$.delivered[0].type" == "story"
 
 GET {{push}}/_mock/pushes
 [Query]
@@ -183,7 +183,7 @@ HTTP 200
 [Asserts]
 jsonpath "$.delivered" count == 1
 jsonpath "$.delivered[*].text" includes "cf{{run}}_pv shared a story with close friends"
-jsonpath "$.delivered[*].type" not includes "like"
+jsonpath "$.delivered[0].type" == "story"
 
 GET {{push}}/_mock/pushes
 [Query]
@@ -202,5 +202,5 @@ HTTP 200
 [Asserts]
 jsonpath "$.delivered" count == 1
 jsonpath "$.delivered[*].text" includes "cf{{run}}_a shared a story with close friends"
-jsonpath "$.delivered[*].type" not includes "like"
+jsonpath "$.delivered[0].type" == "story"
 

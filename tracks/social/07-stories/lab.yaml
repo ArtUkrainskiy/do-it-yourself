@@ -27,4 +27,4 @@ steps:
   - id: scheduled
     title: Scheduled stories
     goal: published_at in the future — invisible until then, published on time, the push at that moment and not before.
-    tests: 15-scheduled
+    tests: 15-setup @scheduled:15-scheduled

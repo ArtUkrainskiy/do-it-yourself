@@ -34,7 +34,12 @@ def lines(*arguments: str) -> list[str]:
 def compose(profiles: Sequence[str], *arguments: str) -> list[str]:
     """A `docker compose` command. A service belongs to the profile of its own name: without it compose does not see it."""
     flags = [flag for name in profiles for flag in ("--profile", name)]
-    return ["docker", "compose", "-f", str(config.COMPOSE_FILE), *flags, *arguments]
+    return ["docker", "compose", "--project-name", PROJECT, "-f", str(config.COMPOSE_FILE), *flags, *arguments]
+
+
+def project_volumes() -> list[str]:
+    """Only volumes carrying our Compose label, even if another volume shares the prefix."""
+    return lines("volume", "ls", "-q", "--filter", _OURS)
 
 
 def running_services() -> dict[str, str]:

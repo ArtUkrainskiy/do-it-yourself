@@ -137,7 +137,7 @@ def _infrastructure(commands) -> None:
     db = _group(commands, "db")
     p = db("up", lambda a: infra.up(DB, a.name))
     p.add_argument("name", nargs="?", type=_one_of(services.names(DB)), metavar="|".join(services.names(DB)))
-    p = db("down", lambda a: start.stop(a.wipe))
+    p = db("down", lambda a: infra.db_down(a.wipe))
     p.add_argument("--wipe", action="store_true")
     db("status", lambda _: infra.db_status())
     db("url", lambda _: infra.url(DB))

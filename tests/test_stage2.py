@@ -5,6 +5,7 @@ import os
 import shutil
 import signal
 import subprocess
+import tarfile
 import unittest
 import uuid
 from pathlib import Path
@@ -14,7 +15,7 @@ from unittest import mock
 from support import LIKES, POSTGRES, RunnerCase, config, services, shell, state
 
 from runner import docker, runs, volumes
-from runner.commands import environment, history, load, snapshot
+from runner.commands import environment, history, infra, load, snapshot, watch
 from runner.errors import PolyError
 
 PLAN = load.Plan("10,20", "30s", "0", "1")
@@ -54,6 +55,22 @@ class ImportHistory(RunnerCase):
         super().setUp()
         self.shell.up = {"postgres"}
         self.replace(history, "generate", lambda dataset, force=False: None)
+
+    def test_while_the_importer_is_writing_progress(self):
+        def concurrent_commands():
+            for attempt in (lambda: history.import_(LIKES.id, "s", "1", 4), infra.db_reset, lambda: snapshot.save("x")):
+                with self.assertRaisesRegex(PolyError, "another poly command"):
+                    attempt()
+            watch._check(LIKES)
+            self.assertIn("another poly command", self.printed())
+            self.assertFalse(self.shell.ran("DROP DATABASE"))
+            self.assertFalse(self.shell.ran("orange-opensource/hurl"))
+
+        self.shell.on("importer.py", do=concurrent_commands)
+        history.import_(LIKES.id, "s", "1", 4)
+        self.assertTrue(self.shell.ran("importer.py"))
+        infra.db_reset()
+        self.assertTrue(self.shell.ran("DROP DATABASE"))
 
     def test_one_import_in_a_db(self):
         this = self.imported()
@@ -156,6 +173,39 @@ class Snapshots(RunnerCase):
         self.assertEqual(self.shell.up, {"postgres"})
         self.assertEqual(state.imported(POSTGRES), self.this)      # T0 and the fingerprint came back with the data
         self.assertTrue(state.restored_mark("postgres").read_text().startswith("x (20"))
+
+    def test_an_archive_from_another_snapshot_is_rejected_before_stopping(self):
+        snapshot.save("x")
+        self.shell.commands.clear()
+        snapshot.Snapshot("x").archive(POSTGRES).write_bytes(b"other")
+        with self.assertRaisesRegex(PolyError, "SHA-256"):
+            snapshot.restore("x")
+        self.assertFalse(self.shell.ran("stop postgres"))
+
+    def test_an_old_snapshot_validates_both_services_before_replacement(self):
+        self.shell.up.add("redpanda")
+        snapshot.save("x")
+        snapshot.Snapshot("x").meta_file.write_text(f"saved=now\nservices=postgres redpanda\nimport={self.this.file.name}\n")
+
+        def unpack(volume, archive, service):
+            if service == "redpanda":
+                raise PolyError("wrong layout")
+
+        self.replace(volumes, "unpack", self.step("unpack", unpack))
+        with self.assertRaisesRegex(PolyError, "wrong layout"):
+            snapshot.restore("x")
+        self.assertEqual(self.shell.up, {"postgres", "redpanda"})
+        self.assertEqual(self.steps.count(("unpack", [])), 2)
+        self.assertNotIn(("replace_with_unpacked", []), self.steps)
+        self.assertTrue(self.this.file.exists())
+
+    def test_restore_refuses_unlabelled_target(self):
+        snapshot.save("x")
+        self.shell.commands.clear()
+        self.shell.on("docker volume ls -q --filter label=", out="")
+        with self.assertRaisesRegex(PolyError, "refusing to overwrite"):
+            snapshot.restore("x")
+        self.assertFalse(self.shell.ran("stop postgres"))
 
     def test_a_restore_that_fails_early_changes_nothing(self):
         snapshot.save("x")
@@ -357,9 +407,22 @@ class Load(RunnerCase):
         self.assertEqual(json.loads((runs.last().folder / "db.json").read_text())["calls"], 5)
         self.assertTrue(self.shell.ran("report.py"))
         self.assertEqual(self.this.read()["touched"], "load")
+        self.assertEqual(self.this.read()["load_labs"], [4])
         command = next(line for line in self.shell.commands if "load/stage2.js" in line)
         for limit in ("--memory 384m", "--memory-swap 384m", "--cpus 0.5", "MAX_VUS=50", "T0=2026-01-01T00:00:00+00:00"):
             self.assertIn(limit, command)
+
+    def test_load_effects_accumulate_without_overwriting_the_first_touch(self):
+        state.mark_touched("tests")
+        self.assertEqual(self.this.read()["load_labs"], [])
+        for lab in (4, 3, 4):
+            state.mark_touched("load", load_lab=lab)
+        self.assertEqual(self.this.read()["touched"], "tests")
+        self.assertEqual(self.this.read()["load_labs"], [3, 4])
+        self.this.file.unlink()
+        self.imported(lab=4, touched="load")
+        state.mark_touched("load", load_lab=4)
+        self.assertNotIn("load_labs", self.this.read())
 
     def test_the_run_says_which_snapshot_it_started_from(self):
         state.restored_mark("postgres").write_text("base (2026)\n")
@@ -453,6 +516,9 @@ class Uninstall(RunnerCase):
     def setUp(self):
         super().setUp()
         self.shell.on("config --images", out="postgres:17.6\n")
+        self.shell.on("config --format json", out=json.dumps({"volumes": {
+            "pg-data": {"name": POSTGRES.volume}, "mysql-data": {"name": services.ALL["mysql"].volume},
+            "external": {"name": "testsaregreen-external", "external": True}}}))
         self.shell.on("docker images -q", out="id\n")
         self.shell.on("docker volume ls", out="testsaregreen-pg-data\n")
         self.shell.on("image inspect", out="1000000000\n")
@@ -484,6 +550,18 @@ class Uninstall(RunnerCase):
         this = self.imported()
         environment.uninstall(keep_images=True, yes=True)
         self.assertFalse(this.file.exists())
+
+    def test_only_declared_project_volumes_and_only_successful_removals(self):
+        pg, mysql = self.imported(), self.imported("mysql")
+        self.shell.on("docker volume ls", out="testsaregreen-pg-data\ntestsaregreen-personal-backup\ntestsaregreen-mysql-data\ntestsaregreen-external\n")
+        self.shell.on("volume rm testsaregreen-pg-data", code=1, err="in use")
+        with self.assertRaisesRegex(PolyError, "not everything"):
+            environment.uninstall(keep_images=True, yes=True)
+        self.assertTrue(self.shell.ran("volume ls -q --filter label=com.docker.compose.project=testsaregreen"))
+        self.assertFalse(self.shell.ran("personal-backup"))
+        self.assertFalse(self.shell.ran("testsaregreen-external"))
+        self.assertTrue(pg.file.exists())
+        self.assertFalse(mysql.file.exists())
 
 
 class Setup(RunnerCase):
@@ -528,6 +606,26 @@ class Volumes(unittest.TestCase):
         volumes.check(self.archive)
         volumes.unpack(self.volume, self.archive)
         volumes.replace_with_unpacked(self.volume)
+        self.assertEqual(self.content(), before)
+
+    def test_an_empty_tar_cannot_clear_the_volume(self):
+        before = self.content()
+        with tarfile.open(self.archive, "w:gz"):
+            pass
+        volumes.check(self.archive)
+        with self.assertRaises(PolyError):
+            volumes.unpack(self.volume, self.archive)
+        with self.assertRaises(PolyError):
+            volumes.replace_with_unpacked(self.volume)
+        volumes.discard_unpacked(self.volume)
+        self.assertEqual(self.content(), before)
+
+    def test_wrong_database_layout_is_rejected(self):
+        before = self.content()
+        volumes.save(self.volume, self.archive)
+        with self.assertRaises(PolyError):
+            volumes.unpack(self.volume, self.archive, "postgres")
+        volumes.discard_unpacked(self.volume)
         self.assertEqual(self.content(), before)
 
     def test_a_damaged_archive_changes_nothing(self):

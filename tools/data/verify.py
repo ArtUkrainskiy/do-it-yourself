@@ -106,6 +106,12 @@ class Report:
         return self.ok(got == want, where, f"{name}: got {short(got)}, expected {short(want)}")
 
 # ───────────── the dataset ─────────────
+def load_effects(state):
+    """Only social/03 changes the imported graph, only social/04 changes likes.
+    Before load_labs was recorded, touched could mean either or both."""
+    loads = state.get("load_labs", [3, 4] if state.get("touched") else [])
+    return 3 in loads, 4 in loads
+
 class Data:
     """Reads the files in a few passes and keeps only what the checks need (a scale m dataset does not fit in memory)."""
     def __init__(self, d, state):
@@ -116,14 +122,15 @@ class Data:
         # service writes after the import is later than that
         self.END = importer.rfc3339(self.t0 + dt.timedelta(milliseconds=1), 0)
         self.touched = bool(state.get("touched"))
+        self.graph_changed, self.likes_changed = load_effects(state)
         self.rng = random.Random("verify")
         self.man = {e["name"]: e["lines"] for e in json.load(open(os.path.join(d, "manifest.json")))["entities"]}
         smp = {}
         if self.touched and os.path.exists(os.path.join(d, "samples.json")): smp = json.load(open(os.path.join(d, "samples.json")))
         self.users()
         ix = self.by_name
-        self.gone_follows = {(ix[a], ix[b]) for a, b in (x.split(" ") for x in smp.get("follows", []))} if self.lab >= 3 else set()
-        self.gone_likes = {(ix[a], p) for a, p in (x.split(" ") for x in smp.get("liked", []))} if self.lab >= 4 else set()
+        self.gone_follows = {(ix[a], ix[b]) for a, b in (x.split(" ") for x in smp.get("follows", []))} if self.lab >= 3 and self.graph_changed else set()
+        self.gone_likes = {(ix[a], p) for a, p in (x.split(" ") for x in smp.get("liked", []))} if self.lab >= 4 and self.likes_changed else set()
         if self.lab >= 3: self.graph()
         self.posts_count()
         self.choose()
@@ -477,7 +484,7 @@ class Verify:
         if d.lab >= 4:
             self.count(x.get("like_count"), d.likes_n[x["id"]], where, "like_count", d.gone_likes_n[x["id"]])
             self.count(x.get("comment_count"), d.comments_n[x["id"]], where, "comment_count")
-            if d.touched and viewer is not None: self.r.ok(type(x.get("liked_by_me")) is bool, where, f"liked_by_me: got {short(x.get('liked_by_me'))}, expected true or false")
+            if d.likes_changed and viewer is not None: self.r.ok(type(x.get("liked_by_me")) is bool, where, f"liked_by_me: got {short(x.get('liked_by_me'))}, expected true or false")
             else: self.r.eq(x.get("liked_by_me"), viewer is not None and (viewer, x["id"]) in d.liked_by, where, "liked_by_me")
     def posts(self, path, want, viewer=None, pages=3, digest=None, whole=None, fits=None, since=None, until=None):
         """a feed: the right posts in the right order, each with the right fields. Returns the length if read to the end.
@@ -617,7 +624,8 @@ class Verify:
         self.r.ok(all(isinstance(x.get("display_name"), str) for x in items), url(path, self.nm(viewer)), "a user without a display_name")
         hidden = [name for name, _ in got if name in d.by_name and d.hidden(d.by_name[name], viewer)]
         self.r.ok(not hidden, url(path, self.nm(viewer)), f"{len(hidden)} users who are deleted or hidden from the viewer, e.g. {short(hidden[:1])}")
-        got = [(name, t) for name, t in got if not self.new(name, t)]
+        changed = d.likes_changed if field == "liked_at" else d.graph_changed
+        if changed: got = [(name, t) for name, t in got if not self.new(name, t)]
         want = [(d.name[u], d.at(t)) for t, u in sorted(want, reverse=True) if not d.hidden(u, viewer)]
         self.same(got, want, whole, url(path, self.nm(viewer)), may_miss=may_miss)
         return len(items) if whole else None
@@ -638,7 +646,8 @@ class Verify:
                 n = self.user_list(f"{base}/{what}", want, v, may_miss=miss)
                 if b is None: continue
                 c = b.get(what + "_count")
-                self.count(c, len(want), url(base, self.nm(v)), what + "_count", len(miss))
+                if d.graph_changed: self.count(c, len(want), url(base, self.nm(v)), what + "_count", len(miss))
+                else: self.r.eq(c, len(want), url(base, self.nm(v)), what + "_count")
                 if n is not None: self.r.ok(c == n, url(base, self.nm(v)), f"{what}_count is {c}, but the list has {n} users")
         for c in closed[:2]: self.get(f"/users/{quote(d.name[c])}/followers", status=403)
     def check_requests_blocks(self):
@@ -803,9 +812,10 @@ class Verify:
             g("followers, following: counters and whole lists", self.check_follow_lists)
             g("follow requests, blocks", self.check_requests_blocks)
             g("who sees what: private authors, blocks, viewers", self.check_visibility)
-            if d.touched: print("  - relationship, known followers, suggestions, liked_by_me: skipped, what was written since the import may have changed them")
+            if d.graph_changed: print("  - relationship, known followers, suggestions: skipped after a possible graph change")
             else: g("relationship, known followers, suggestions", self.check_discovery)
         if d.lab >= 4:
+            if d.likes_changed: print("  - liked_by_me: type only for signed-in viewers after a possible like change")
             g("likes: counters and whole lists, the viral posts", self.check_likes)
             g("hot: a day, a week, a month", self.check_hot)
             g("comments: threads, placeholders, counters", self.check_comments)

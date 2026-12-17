@@ -66,7 +66,7 @@ class FakeShell:
         elif command[:2] == ["docker", "inspect"] and "{{.State.Health.Status}}" in command:
             out = "healthy\n"
         elif command[:3] == ["docker", "volume", "ls"]:
-            out = "volume\n"
+            out = "".join(f"{service.volume}\n" for service in services.ALL.values() if service.volume)
         elif command[:3] == ["docker", "volume", "inspect"]:
             out = "created-1\n"
         return shell.Result(command, 0, out, "")

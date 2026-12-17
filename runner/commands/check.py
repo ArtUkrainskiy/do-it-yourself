@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import sys
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Iterator, Optional, Sequence
 
@@ -22,6 +23,7 @@ class Progress:
 
 
 # ── poly check ──
+@state.exclusive_data()
 def check(name: Optional[str], verbose: bool = False, commit: str = ASK, everything: bool = False) -> int:
     lab = state.current_lab(name)
     docker.require()
@@ -49,19 +51,29 @@ def _check_all(last: Lab, verbose: bool, commit: str) -> int:
     return 0
 
 
-def check_lab(lab: Lab, verbose: bool, commit: str) -> bool:
-    """Runs the steps up to the first red one, and offers to commit a new green one."""
+@contextmanager
+def _prepared(lab: Lab) -> Iterator[None]:
+    """Both entry points must test the current code, even when a previous incident is still running."""
     if lab.is_incident:
         incident.require_services(lab)
         incident.deploy(lab)
-    engine = services.running(services.DB)
-    title = lab.description.fields.get("title", "")
-    say(f"{styled(lab.id, BOLD)} {title} · db {engine.name if engine else 'not running'} · service {config.settings.app_url}\n")
+    modes = [mock for mock in services.of_kind(services.MOCK)
+             if mock.name in lab.requires and services.is_running(mock)
+             and any("PUT {{" + mock.name + "}}/_mock/mode" in file.read_text() for file in lab.tests.rglob("*.hurl"))]
     try:
-        progress = _walk(lab, engine, verbose)
+        yield
     finally:
-        if lab.is_incident and incident.needs_push(lab):           # a red step must not leave the gateway broken
-            infra.heal(services.ALL["push"])
+        for mock in modes:
+            infra.heal(mock)
+
+
+def check_lab(lab: Lab, verbose: bool, commit: str) -> bool:
+    """Runs the steps up to the first red one, and offers to commit a new green one."""
+    with _prepared(lab):
+        engine = services.running(services.DB)
+        title = lab.description.fields.get("title", "")
+        say(f"{styled(lab.id, BOLD)} {title} · db {engine.name if engine else 'not running'} · service {config.settings.app_url}\n")
+        progress = _walk(lab, engine, verbose)
     say()
     state.remember("last-check", f"{lab.id} {progress.passed}")
     if progress.problem is not None:
@@ -162,6 +174,7 @@ def _offer_commit(lab: Lab, passed: int, commit: str) -> None:
 
 
 # ── poly test, poly seed ──
+@state.exclusive_data()
 def seed(name: str, files: Sequence[str] = ()) -> int:
     lab = labs.find(name)
     docker.require()
@@ -169,6 +182,7 @@ def seed(name: str, files: Sequence[str] = ()) -> int:
     return shell.attached(testing.seed_command(lab, files))
 
 
+@state.exclusive_data()
 def test(name: str, stage: int = 1, with_seed: bool = True, verbose: bool = False) -> int:
     """All the tests of a stage, with full errors and without steps."""
     lab = labs.find(name)
@@ -176,6 +190,11 @@ def test(name: str, stage: int = 1, with_seed: bool = True, verbose: bool = Fals
     if not folder.is_dir():
         raise PolyError(f"stage {stage} of {lab.id} has no tests")
     docker.require()
+    with _prepared(lab):
+        return _run_tests(lab, stage, with_seed, verbose)
+
+
+def _run_tests(lab: Lab, stage: int, with_seed: bool, verbose: bool) -> int:
     net.require_app()
     if with_seed and shell.attached(testing.seed_command(lab)) != 0:
         raise PolyError("the reference data could not be loaded — the tests would be meaningless")
@@ -185,7 +204,7 @@ def test(name: str, stage: int = 1, with_seed: bool = True, verbose: bool = Fals
         note(f"stage 1: {len(lab.steps)} steps, app {config.settings.app_url}, run={run_id}")
         outcomes: Iterator[testing.Outcome] = (testing.run_step(lab, step, run_id, options) for step in lab.steps)
     else:
-        files = sorted(folder.glob("*.hurl"))
+        files = sorted((lab.path / "tests" / f"stage{stage}").glob("*.hurl"))
         note(f"stage {stage}: {len(files)} files, app {config.settings.app_url}, run={run_id}")
         testing.mark_touched(files)
         outcomes = iter([testing.run_hurl(files, run_id, options)])

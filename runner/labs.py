@@ -27,6 +27,7 @@ class LabError(PolyError):
 class Group:
     """Part of the tests of a step."""
     SEQUENCE, RACE, CRASH, LOAD, ROLLOUT = "sequence", "race", "crash", "load", "rollout"
+    FANOUT, SCHEDULED = "fanout", "scheduled"
     kind: str
     files: tuple[Path, ...] = ()     # of a sequence (one after another) or a race (at the same time)
 
@@ -60,7 +61,13 @@ class Step:
                 race = None
             elif word in ("[", "]"):
                 raise LabError(f"step {self.id}: the brackets in `tests: {self.tests}` do not match")
-            elif word in ("@crash", "@load", "@rollout"):
+            elif word.startswith("@scheduled:") and race is None:
+                end_sequence()
+                files = self._files(folder, word.partition(":")[2])
+                if len(files) != 1:
+                    raise LabError(f"step {self.id}: @scheduled needs one Hurl file")
+                groups.append(Group(Group.SCHEDULED, tuple(files)))
+            elif word in ("@crash", "@load", "@rollout", "@fanout"):
                 end_sequence()
                 groups.append(Group(word[1:]))
             else:

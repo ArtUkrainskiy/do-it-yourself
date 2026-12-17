@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Sequence
 
-from . import config, docker, engines, incident, services, shell, state
+from . import config, docker, engines, incident, services, shell, social, state
 from .labs import Group, Lab, Step
 
 log = logging.getLogger("poly.testing")
@@ -74,6 +74,13 @@ def _run_and_count_reads(lab: Lab, group: Group, limit: int, run_id: str, option
 
 
 def _run_group(lab: Lab, group: Group, run_id: str, options: Sequence[str]) -> Outcome:
+    if group.kind == Group.FANOUT:
+        state.mark_touched("tests")
+        requests, problem = social.fanout(run_id)
+        return Outcome(not problem, requests, problem)
+    if group.kind == Group.SCHEDULED:
+        mark_touched(group.files)
+        return run_hurl(group.files, run_id, options, scheduled=True)
     if group.kind == Group.CRASH:
         problem = incident.crash()
         return Outcome(not problem, 0, problem)
@@ -97,16 +104,21 @@ def mark_touched(files: Sequence[Path]) -> None:
         state.mark_touched("tests")
 
 
-def run_hurl(files: Sequence[Path], run_id: str, options: Sequence[str], at_once: bool = False) -> Outcome:
+def run_hurl(files: Sequence[Path], run_id: str, options: Sequence[str], at_once: bool = False, *, scheduled: bool = False) -> Outcome:
     how = ["--parallel", "--jobs", config.settings.race_jobs] if at_once else ["--jobs", "1"]
     inside = [f"/work/tracks/{file.relative_to(config.TRACKS)}" for file in files]
     result = shell.run(docker.tool(
-        docker.HURL_IMAGE, "--test", *how, "--max-time", config.settings.request_timeout, *options, *_variables(run_id), *inside,
+        docker.HURL_IMAGE, "--test", *how, "--max-time", config.settings.request_timeout, *(["--json"] if scheduled else []),
+        *options, *_variables(run_id), *inside,
         mounts={"/work/tracks:ro": config.TRACKS}, reach_host=True), check=False)
-    text = result.out + result.err
+    text = result.err if scheduled else result.out + result.err
     executed = EXECUTED.search(text)
     requests = int(executed[1]) if executed else 0
     output = EXECUTED.sub("", text).replace("/work/tracks/", "tracks/")
+    if scheduled and result.ok:
+        problem = social.scheduled(result.out)
+        if problem:
+            return Outcome(False, requests, output + problem + "\n")
     if result.ok and not requests:       # nothing was checked: that is not green
         output += "the tests have sent no request\n"
     return Outcome(result.ok and requests > 0, requests, output)

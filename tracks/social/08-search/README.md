@@ -29,6 +29,7 @@ The contract: [`contract/openapi.yaml`](contract/openapi.yaml). It **adds to** t
    - the index: what tells your service that a document must be rewritten? A username change touches every post
      of that user; a deleted liker touches every post they liked.
    - versions: where does a number that always grows come from, if two changes happen at once?
+     Keep the same version when retrying an unchanged revision. The mock restarts its failure count for each version.
    - the cluster is down for a minute: where do the pending writes wait, and what happens if your service
      restarts meanwhile?
 3. Go step by step: `./poly check social/08`.
